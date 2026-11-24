@@ -9,27 +9,31 @@ context pressure to force a compaction. It has three parts that work together:
    default (`distillMode: rules`) this is a deterministic, model-free rule pass
    over the structured transcript — no network call, no tokens, reproducible.
    `hybrid` falls back to the LLM only when rule output is too thin, and `model`
-   keeps the original always-LLM behaviour. The result is stored as a *block* in
-   a durable local store. Distillation runs off the critical path, so the turn
-   closes immediately.
+   keeps the original always-LLM behaviour. The result is stored twice: as a
+   *block* (the raw turn text) and as an *episode node* (the graph row the index
+   is built from), both in a durable local store. Distillation runs off the
+   critical path, so the turn closes immediately.
 
-2. **Swappable context.** Before each model step the plugin renders the
-   *active* blocks (and the active permanent memories) into one context
-   snapshot. That snapshot is injected as plugin-attributed content, the same
-   way the built-in time context is injected. Parking a block removes it from
-   the next step; activating it puts it back. Nothing in the session log is
-   rewritten.
+2. **Index injection.** Before each model step the plugin renders a bounded
+   *index* of the session's nodes — one line per node, each carrying its id and
+   importance bucket — and injects it as plugin-attributed content, the same way
+   the built-in time context is injected. No node body is injected: the model
+   spends a `memory_recall` call to load one, and the deterministic gate decides
+   whether that call is allowed. Nothing in the session log is rewritten, and a
+   periodic reminder line re-surfaces a few short-tier nodes independently of the
+   index.
 
-3. **Permanent memory.** A distilled block can be promoted into permanent
-   local memory, which is a second, smaller tier that is surfaced with its own
-   token budget and survives restarts and new sessions. Forgetting a memory
-   removes it.
+3. **Permanent memory.** A distilled block can be promoted into permanent local
+   memory, a second artifact that survives restarts and new sessions. In tiered
+   mode neither blocks nor promoted memories are injected; they stay inspectable
+   through `memory_status`, the GUI Memory view, and export. Forgetting a block
+   or a memory removes it.
 
 ## What it does not do
 
-- It does not replace history or shadow it. Blocks add context; token
-  reduction stays with the host's compaction policy. A block therefore costs
-  tokens rather than saving them.
+- It does not replace history or shadow it. The index costs a bounded number of
+  tokens every step; a node body costs tokens only when it is recalled. Compaction
+  still owns token reduction for the raw log.
 - It does not append new session event types, and it does not use
   `appendPluginRecord()`. All durable plugin data lives in the storage service,
   and everything the model sees is an ordinary injected message.
@@ -38,18 +42,20 @@ context pressure to force a compaction. It has three parts that work together:
 
 ## Control
 
-Model-facing tools:
+Model-facing tools, in registration order:
 
-| Tool | Purpose |
-|---|---|
-| `memory_status` | Counts, recent blocks with their state, active memories, budget in use, last distillation error. |
-| `memory_swap` | Activate or park blocks: one id, several ids, or all at once. |
-| `memory_promote` | Copy a block's distilled facts into permanent memory. |
-| `memory_forget` | Delete a block or a memory. |
-| `memory_distill` | Distill a specific turn immediately instead of waiting for turn end. |
+| Group | Tools | Purpose |
+|---|---|---|
+| Index and lookup | `memory_index`, `memory_search`, `memory_recall`, `memory_trace`, `memory_write`, `memory_giveup` | Read the index, find ids, load a body within budget, walk the graph, write a node, end a lookup. |
+| Curation | `memory_rate`, `memory_pin`, `memory_link`, `memory_maintain` | Raise importance, pin, link, audit the graph. |
+| Flat bookkeeping | `memory_status`, `memory_swap`, `memory_promote`, `memory_forget`, `memory_distill` | Blocks and promoted memories; `memory_forget` is the only delete path. |
 
-Human surface: `/lazymemory status`, `/lazymemory swap <id> [active|parked]`,
-`/lazymemory promote <id>`, `/lazymemory forget <block|memory> <id>`.
+Arguments and exact output strings are in `README.md`; every tool result is bound
+to 4000 characters.
+
+Human surface: `/lazymemory status`, `index`, `maintain`, `swap <id>`,
+`promote <id>`, `forget <block|memory> <id>`, `export`, `import <json>`,
+`adopt`, `help`.
 `/lazymemory` is the only registered command; the former `/memory` alias was removed.
 
 ## Configuration
@@ -77,7 +83,7 @@ routes or config file are involved.
 
 Fields declared `.volatile()` in `config.schema.js` apply live (read through the
 config ref on every access); the rest apply when the row reloads. The panel shows
-every exposed control (58 labelled fields), including the tiered-memory and
+every exposed control, including the tiered-memory and
 tracing controls:
 distillation, context injection, route, tiered mode and batching, and recall /
 tracing thresholds. Because the page is a client half, a full Web GUI reload is
@@ -85,23 +91,25 @@ needed once after the package is installed or `client.js` changes.
 
 ## Storage
 
-Records live in one store unit named `lazy_memory` (version 1, single-document
-layout): tables `blocks`, `memories`, and — from the logical v2 layer — `nodes`
-and `trace_failures`, plus a global counter holding the id allocator and the
+Records live in one store unit named `lazy_memory` (physical version 1,
+single-document layout): tables `blocks`, `memories`, `nodes` and
+`trace_failures`, plus a global counter holding the id allocator and the
 `schemaVersion` stamp (and `migratedFrom` once a folder store inherited the home
-facts). Table names are lower_snake_case because the host backend validates
-them against `/^[a-z][a-z0-9_]*$/`; a rejected descriptor fails the row loudly
-instead of leaving it active but inert. A v1 store is migrated in place on
-load; the physical unit version stays 1 so the home and workspace units migrate
-identically.
+facts). `nodes` and `trace_failures` carry the logical node schema, currently v4,
+and v1–v3 node documents migrate in place on load. Table names are
+lower_snake_case because the host backend validates them against
+`/^[a-z][a-z0-9_]*$/`; a rejected descriptor fails the row loudly instead of
+leaving it active but inert. A v1 store is migrated in place on load; the physical
+unit version stays 1 so the home and workspace units migrate identically.
 
 `memoryScope` decides where that unit is:
 
-- `home` (default) — the host storage service, backend named by
-  `storageBackend`, else `json`, else the first registered backend. On the JSON
-  backend the document is `$DSH_HOME/storages/lazy_memory.json`. Without a
-  storage backend the plugin fails its row loudly instead of standing active and
-  doing nothing.
+- `home` (default) — always SQLite under
+  `$DSH_HOME/storages/lazy_memory/`: `lazy_memory.sqlite`, plus
+  `lazy_memory_archive.sqlite` opened lazily for archived bodies. The JSON unit file
+  is only an environmental fallback for hosts without `node:sqlite`. Without a
+  usable storage backend the plugin fails its row loudly instead of standing
+  active and doing nothing.
 - `workspace` — `<session working directory>/<memoryDir>/lazy_memory.json`,
   written by the plugin itself because the storage service's `kv` facet cannot
   take a per-call root. The directory is read from the host `workingDirectory`
@@ -117,7 +125,7 @@ moved between them by hand.
 
 ## Tiered memory
 
-The injected snapshot is an index: one bounded
+The injected context is an index: one bounded
 line per node with its importance value, shown before any body is loaded.
 `memory_search` finds node ids by keyword over metadata; `memory_recall(id,
 desire, depth)` loads a node at the value/abstract/body/source depth and becomes
@@ -162,12 +170,14 @@ because with bounded stores and LRU demotion the system rarely grows enough to
 need more.
 
 Tier demotion is not part of compaction. The short tier is already budgeted
-(`shortMaxNodes`, `shortMaxTokens`), and `planShortDemotion` demotes
-least-recently-used short nodes to `long` on every pre-step — that is the one and
-only demotion path. Importance does not protect a node from short-to-long
-demotion; protection applies only to archiving, which maintenance alone
-performs. Demoted nodes keep their bodies and index lines, and recall can
-re-activate them.
+(`shortMaxNodes`, `shortMaxTokens`), and `planShortDemotion` demotes the
+least-activated short nodes to `long` on every pre-step, and that is the only
+short-to-long path. Importance does not protect a node from it; only
+`pinned: true` does. Protection does apply to archiving (`planArchiving`: pin,
+importance, age, activation, misses), which moves a long node to `archived` by
+writing its body to the archive file and leaving a marker in the row. Archiving
+is staging, not deletion. Demoted nodes keep their bodies and index lines, and
+recall can re-activate them.
 
 Compaction proper is separate from tiering: the built-in `compaction-basic`
 compacts the raw session log, untouched. Soft compaction (`softCompaction`,
@@ -194,7 +204,8 @@ reported instead of retried.
 ## Limitations
 
 - Tiered mode saves by injecting an index instead of bodies, not by compressing
-  the raw log; blocks always add context and cost tokens.
+  the raw log. The index costs tokens every step; a body costs tokens only when it
+  is recalled, and only within the per-step budgets.
 - Tiered mode's controls are on the Plugins-page settings panel; the patch file
   is an alternative, and a patch-only change needs a reload.
 - Trace arithmetic and maintenance use simple heuristics and keyword matching,
