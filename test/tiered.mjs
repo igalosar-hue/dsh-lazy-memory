@@ -127,16 +127,47 @@ await test('index ranks by importance bucket then pinned then permanent', () => 
     node('m00001', { scope: 'permanent', createdAt: 1, importance: 2 }),
     node('n00002', { pinned: true, createdAt: 0, importance: 3 }),
   ]
-  // now far beyond the recency window so the floor does not lift these nodes
-  const built = buildIndex({ sessionId: 'session-abc', nodes, maxTokens: 2000, maxNodes: 10, now: 10_000_000_000 })
-  assert.equal(built.ids[0], 'n00002')
-  assert.equal(built.ids[1], 'm00001')
+  // now far beyond the recency window so the floor does not lift these nodes.
+  // `session-abc` owns none of these session-scoped nodes, so the permanent
+  // node is the only "own/global" line and leads the view; the pinned external
+  // node enters through the bounded external slot.
+  const built = buildIndex({
+    sessionId: 'session-abc', nodes, maxTokens: 2000, maxNodes: 10,
+    externalMaxNodes: 3, externalMaxRatio: 0.5, now: 10_000_000_000,
+  })
+  assert.equal(built.ids[0], 'm00001')
+  assert.ok(built.ids.includes('n00002'))
   assert.match(built.text, /value=3/)
   assert.match(built.text, /value=1/)
   assert.match(built.text, /Tiered memory index/)
   const message = buildIndexMessage({ sessionId: 's', payload: built, nonce: 2 })
   assert.equal(message.source.form, 'snapshot')
   assert.match(message.id, /-2$/)
+})
+
+await test('index is self-first with a bounded, stable external slot', () => {
+  const own = Array.from({ length: 6 }, (_, i) => node(`o${i}`, { sessionId: 'self', importance: 1, createdAt: 1000 + i }))
+  const other = Array.from({ length: 10 }, (_, i) => node(`x${i}`, { sessionId: 'other', importance: 3, createdAt: 2000 + i }))
+  const nodes = [...own, ...other]
+  const built = buildIndex({ sessionId: 'self', nodes, maxTokens: 4000, maxNodes: 20, externalMaxNodes: 2, externalMaxRatio: 0.15 })
+  // The external cap is min(2, floor(20*0.15)=3) = 2, and own nodes always lead.
+  const external = built.ids.filter(id => id.startsWith('x'))
+  assert.equal(external.length, 2)
+  assert.ok(built.ids.indexOf('o0') < built.ids.indexOf(external[0]))
+  // The slot selection does not depend on the current query: buildIndex takes
+  // no query, so the same node set always yields the same external ids. That is
+  // the stability that prevents step-to-step index re-emission.
+  const again = buildIndex({ sessionId: 'self', nodes, maxTokens: 4000, maxNodes: 20, externalMaxNodes: 2, externalMaxRatio: 0.15 })
+  assert.deepEqual(again.ids.filter(id => id.startsWith('x')), external)
+})
+
+await test('permanent and no-session nodes are global in every session view', () => {
+  const globalNode = node('g00001', { sessionId: 'elsewhere', scope: 'permanent', importance: 2 })
+  const legacy = node('l00001', { sessionId: '', importance: 2 })
+  const foreign = node('f00001', { sessionId: 'elsewhere', importance: 3 })
+  const built = buildIndex({ sessionId: 'self', nodes: [globalNode, legacy, foreign], maxTokens: 2000, maxNodes: 10, externalMaxNodes: 3, externalMaxRatio: 0.5 })
+  assert.deepEqual(built.ids.slice(0, 2).sort(), ['g00001', 'l00001'])
+  assert.ok(built.ids.includes('f00001'))
 })
 
 await test('index truncates with a more-nodes hint', () => {
@@ -151,8 +182,10 @@ await test('contentHash ignores line order but tracks real content changes', () 
   // comparator returning 0, so the emitted permutation follows array order.
   // That is the situation that used to change the dedup identity and re-send
   // the whole index even though no information had changed.
-  const a = node('n00001', { createdAt: 1000, lastAccessedAt: 0 })
-  const b = node('n00002', { createdAt: 1000, lastAccessedAt: 0 })
+  // Own session nodes use the normal (recency-tiebreak) ranking, where equal
+  // keys leave the comparator at 0 and the emitted order follows input order.
+  const a = node('n00001', { sessionId: 's', createdAt: 1000, lastAccessedAt: 0 })
+  const b = node('n00002', { sessionId: 's', createdAt: 1000, lastAccessedAt: 0 })
   const forward = buildIndex({ sessionId: 's', nodes: [a, b], maxTokens: 600 })
   const backward = buildIndex({ sessionId: 's', nodes: [b, a], maxTokens: 600 })
   // The rendered text differs in order...
@@ -162,11 +195,11 @@ await test('contentHash ignores line order but tracks real content changes', () 
   // A genuine content change must still produce a new identity. `indexLine`
   // renders `title` in preference to `abstract`, so edit the rendered field.
   const edited = buildIndex({
-    sessionId: 's', nodes: [a, node('n00002', { createdAt: 1000, title: 'a different title' })], maxTokens: 600,
+    sessionId: 's', nodes: [a, node('n00002', { sessionId: 's', createdAt: 1000, title: 'a different title' })], maxTokens: 600,
   })
   assert.notEqual(forward.contentHash, edited.contentHash)
   // A node that fits in the window is new information and must change it.
-  const grown = buildIndex({ sessionId: 's', nodes: [a, b, node('n00003', { createdAt: 1000 })], maxTokens: 600 })
+  const grown = buildIndex({ sessionId: 's', nodes: [a, b, node('n00003', { sessionId: 's', createdAt: 1000 })], maxTokens: 600 })
   assert.notEqual(forward.contentHash, grown.contentHash)
 })
 
@@ -228,6 +261,22 @@ await test('maintenance detects orphans, dangling links, protected orphans, and 
   assert.ok(report.protectedOrphans.includes('n00003'))
   assert.ok(report.pruneCandidates.includes('n00004') || report.orphans.includes('n00004'))
   assert.match(renderMaintenanceReport(report), /no model call/)
+})
+
+await test('maintenance flags stale session-scoped nodes but never global memory', () => {
+  const now = 10_000_000
+  const nodes = [
+    node('s00001', { sessionId: 'gone', scope: 'session', createdAt: 0 }),
+    node('p00001', { sessionId: 'gone', scope: 'permanent', createdAt: 0 }),
+    node('q00001', { sessionId: 'live', scope: 'session', createdAt: 0, pinned: true }),
+  ]
+  const report = analyze({
+    nodes, now, orphanMinAgeMs: 999999999,
+    sessionSeen: { gone: now - 100, live: now },
+    sessionGcUnseenMs: 50,
+  })
+  assert.deepEqual(report.staleSessionNodes, ['s00001'])
+  assert.match(renderMaintenanceReport(report), /stale-session nodes: 1/)
 })
 
 await test('step batching splits a turn using existing log fields', () => {

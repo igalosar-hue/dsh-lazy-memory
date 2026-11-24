@@ -301,6 +301,18 @@ await test('offline checkpoint always shrinks below a tiny span without the mode
   assert.equal(summaryCanShrink(tinyText, tiny), false)
   // A 120-char span is far below the floor and must also be reported as lost.
   assert.equal(summaryCanShrink(tinyText, 'x'.repeat(120)), false)
+  // Regression: a long pointer list used to be returned un-shrunk for spans in
+  // the middle band. The offline path must trim ids until the framed checkpoint
+  // actually fits rather than aborting the transaction.
+  const many = Array.from({ length: 12 }, (_, i) => ({
+    id: `n${String(i).padStart(5, '0')}`, body: 'x'.repeat(200), state: 'active',
+  }))
+  for (const length of [MIN_SHRINKABLE_REGION, MIN_SHRINKABLE_REGION + 100, 500]) {
+    const region = 'z'.repeat(length)
+    const text = offlineCheckpoint({ sessionId: 's1', nodes: many, budget: 200, region })
+      .map(block => block.text ?? '').join('')
+    assert.equal(summaryCanShrink(text, region), true, `middle band region length ${length}`)
+  }
   // End to end: the model must never be called even when the node summary loses.
   class Engine {
     async summarize() { return { summary: 'original', provider: 'model', model: 'm' } }

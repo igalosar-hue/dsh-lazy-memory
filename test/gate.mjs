@@ -93,6 +93,19 @@ await test('planShortDemotion never demotes a pinned node', () => {
   assert.deepEqual(plan.demote, [], 'only pinned candidate is exempt')
 })
 
+await test('planShortDemotion perOwner budgets each session independently', () => {
+  const nodes = [
+    node({ id: 'a00001', sessionId: 'a', accessCount: 9, tokens: 100 }),
+    node({ id: 'a00002', sessionId: 'a', accessCount: 1, tokens: 100 }),
+    node({ id: 'b00001', sessionId: 'b', accessCount: 9, tokens: 100 }),
+    node({ id: 'b00002', sessionId: 'b', accessCount: 1, tokens: 100 }),
+  ]
+  const shared = planShortDemotion({ nodes, maxNodes: 3, maxTokens: 1000, minShort: 1, now: NOW })
+  assert.equal(shared.demote.length, 1, 'global budget only needs to drop one node to fit three')
+  const perOwner = planShortDemotion({ nodes, maxNodes: 1, maxTokens: 1000, minShort: 1, now: NOW, perOwner: true })
+  assert.deepEqual(perOwner.demote.sort(), ['a00002', 'b00002'], 'each owner keeps its single hottest node')
+})
+
 await test('planArchiving only archives old, unused, low-value long nodes', () => {
   const old = node({ id: 'n00001', tier: 'long', lastAccessedAt: NOW - 40 * 86400000, missCount: 4, importance: 0 })
   const fresh = node({ id: 'n00002', tier: 'long', lastAccessedAt: NOW, missCount: 4, importance: 0 })

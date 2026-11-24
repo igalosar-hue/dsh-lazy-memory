@@ -104,6 +104,23 @@ Budget and ordering:
 Nodes are ranked by effective importance, then pinned-first, then permanent scope, then
 recency. `state: 'parked'` nodes are skipped, and so are `archived` nodes.
 
+**Per-session view over shared memory.** The index is built per session even when
+several sessions share one store/space. The current session's own nodes (plus
+`scope: 'permanent'` global memory) fill the budget first; a small, stable slot is
+reserved for other sessions' nodes so agents working the same world can see each
+other's findings without a neighbour's new memory pushing local hot nodes out:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `indexExternalMaxNodes` | `4` | Max other-session nodes in the index |
+| `indexExternalMaxRatio` | `0.15` | Share of `indexMaxNodes` reserved for them |
+
+External nodes are selected by a stable id tiebreak, never by the current query, so
+the reserved slot does not churn every step. Deliberate cross-session reads use
+`memory_search` / `memory_recall`. Short-tier demotion is likewise budgeted per
+owner when `shortBudgetPerOwner: true` (default), so one agent's activity cannot
+demote another agent's short memory to long.
+
 **Deduplication.** The rendered index is hashed; `injectOnChangeOnly: true` (default)
 skips the step when the hash matches the last injected one. The dedup key is
 step-independent and includes the session, so two hooks cannot both inject. Setting
@@ -194,6 +211,12 @@ the index is still the only thing injected. What you get is unbudgeted recall.
 `memory_maintain` runs a local graph audit (no model call) and reports nodes, tier
 counts, dangling links, broken chains, orphans (and how many are protected by
 importance or pinning), prune candidates, stale sources and cycles. It is read-only.
+
+It also reports **stale-session nodes**: session-scoped memory whose owning session
+has not been seen for `sessionGcUnseenMs` (default 30 days). Liveness is tracked by a
+bounded `sessionSeen` map in the store's global record (`sessionSeenMax`, default 500),
+updated on each pre-step. `scope: 'permanent'` (global) memory and pinned nodes are
+never flagged. The report never deletes anything; use `memory_forget` explicitly.
 
 At load time `maintenanceOnLoad` (default true) logs the same report when there is
 something to say, and only the first three lines.
@@ -591,7 +614,7 @@ compaction flag — `softCompaction` plus the `compact*` family is the whole sur
   spend overrides (`overrideBudgetPerWindow`) or narrow with `memory_search`.
 - `memory_maintain` is read-only. Its report text still suggests
   `memory_maintain({ apply: true })`; no `apply` argument is implemented, and nothing is
-  auto-repaired.
+  auto-repaired. The rendered report itself already says to use `memory_forget`.
 - In tiered mode, `memory_swap` and the flat block/memory budgets are bookkeeping: they
   do not change what the model sees.
 - Compaction depends on the host's compaction engine exposing `summarize()` on the

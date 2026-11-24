@@ -165,6 +165,16 @@ export const Config = z.object({
     .description('Maximum short-tier injected tokens.'),
   shortMinNodes: z.number().default(1).volatile()
     .description('Minimum short-tier nodes always retained.'),
+  shortBudgetPerOwner: z.boolean().default(true).volatile()
+    .description('Budget short-tier nodes per owning session so shared spaces cannot demote a neighbour.'),
+  indexExternalMaxNodes: z.number().default(4).volatile()
+    .description('Maximum other-session nodes reserved in each session\'s index.'),
+  indexExternalMaxRatio: z.number().default(0.15).volatile()
+    .description('Fraction of the index budget reserved for other-session nodes.'),
+  sessionSeenMax: z.number().default(500).volatile()
+    .description('Maximum session last-seen records kept for scope-aware maintenance.'),
+  sessionGcUnseenMs: z.number().default(2592000000).volatile()
+    .description('Age after an unseen session\'s scoped nodes become GC candidates.'),
   archiveAfterMs: z.number().default(2592000000).volatile()
     .description('Age before a low-value long-tier node may be archived.'),
   archiveActivationMax: z.number().default(0.2).volatile()

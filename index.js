@@ -26,6 +26,7 @@ import { engineConfigFromSettings, effectiveTokenCap, withTokenCap } from './lib
 import { buildIndex, buildIndexMessage, buildReminderMessage, renderEmptyIndexText, indexDecision } from './lib/tiered.js'
 import { deriveMetadata, spaceIdFor } from './lib/nodes.js'
 import { createGate, guardLookup } from './lib/gate.js'
+import { readSessionSeen, touchSessionSeen } from './lib/session-seen.js'
 import { planBatches, planStepWindow, readWindow } from './lib/batching.js'
 import { analyze, renderMaintenanceReport } from './lib/maintenance.js'
 import { exportDocument, normalizeDocument, adoptSpace, applyDocument } from './lib/portability.js'
@@ -130,6 +131,8 @@ export async function apply(ctx, rawConfig) {
         orphanMinAgeMs: settings.orphanMinAgeMs,
         reportLimit: settings.maintenanceReportLimit,
         config: settings,
+        sessionSeen: readSessionSeen(store),
+        sessionGcUnseenMs: settings.sessionGcUnseenMs,
       })
       if (report.counts.nodes > 0 && (report.counts.dangling || report.counts.orphans || report.counts.pruneCandidates)) {
         info(renderMaintenanceReport(report).split('\n').slice(0, 3).join(' | '))
@@ -664,6 +667,11 @@ export async function apply(ctx, rawConfig) {
   async function tieredPreStep({ decision, store, session, sessionId }) {
     const spaceId = spaceOf(session)
     const query = recentUserText(session)
+    // Persist liveness so scope-aware maintenance can distinguish an ended
+    // session from an idle one. Bounded, deterministic, no model call.
+    if (sessionId) {
+      await touchSessionSeen(store, sessionId, Date.now(), settings.sessionSeenMax).catch(() => {})
+    }
     const turn = typeof decision?.turn === 'number' ? decision.turn
       : Number.isSafeInteger(session?.meta?.turn) ? session.meta.turn : 0
 
@@ -680,6 +688,8 @@ export async function apply(ctx, rawConfig) {
       maxTokens: settings.injectIndexMaxTokens,
       maxNodes: settings.indexMaxNodes,
       config: settings,
+      externalMaxNodes: settings.indexExternalMaxNodes,
+      externalMaxRatio: settings.indexExternalMaxRatio,
     })
     const previous = injectionState.get(sessionId)
     const messages = []
@@ -777,6 +787,7 @@ export async function apply(ctx, rawConfig) {
         config: () => settings,
         sessionSeq: (id, liveSession) => (liveSession && String(liveSession.id) === String(id) && typeof liveSession.seq === 'number' ? liveSession.seq : undefined),
         spaceIdOf: (session) => spaceOf(session),
+        sessionSeenOf: (target) => readSessionSeen(target),
       }),
     ]
     const disposers = definitions.map(definition => ctx.tools.register(definition))
@@ -890,10 +901,14 @@ export async function apply(ctx, rawConfig) {
       const sessionId = agent?.session?.id ?? ''
       const built = buildIndex({
         sessionId,
-        nodes: store.nodesForSession(sessionId),
+        // FIX: pass the live session's space so the command index agrees with
+        // the injected index in workspace/shared-space mode.
+        nodes: store.nodesForSession(sessionId, spaceOf(agent?.session)),
         maxTokens: settings.injectIndexMaxTokens,
         maxNodes: settings.indexMaxNodes,
         config: settings,
+        externalMaxNodes: settings.indexExternalMaxNodes,
+        externalMaxRatio: settings.indexExternalMaxRatio,
       })
       return { kind: 'success', text: built.ids.length === 0 ? renderEmptyIndexText(sessionId) : built.text }
     }
@@ -906,6 +921,8 @@ export async function apply(ctx, rawConfig) {
         orphanMinAgeMs: settings.orphanMinAgeMs,
         reportLimit: settings.maintenanceReportLimit,
         config: settings,
+        sessionSeen: readSessionSeen(store),
+        sessionGcUnseenMs: settings.sessionGcUnseenMs,
       })
       return { kind: 'success', text: renderMaintenanceReport(report) }
     }
