@@ -177,9 +177,20 @@ const TEXT = {
     viewColValue: 'Value',
     viewColImp: 'Imp',
     viewColPin: 'Pin',
+    viewColScope: 'Scope',
     viewColAbstract: 'Abstract',
     viewColTags: 'Tags',
     viewColAge: 'Age',
+    viewScopeOwn: 'own',
+    viewScopeWorkspace: 'shared',
+    viewScopeGlobal: 'global',
+    viewExternal: 'external',
+    viewDetailSignals: 'access {access} · miss {miss} · inject {inject}',
+    viewMaintenance: 'Maintenance',
+    viewMaintenanceNone: 'No maintenance data available.',
+    viewMaintenanceRun: 'Run check',
+    viewMaintenanceCounts: 'nodes {nodes} · orphans {orphans} ({protected} protected) · prune {prune} · stale-session {stale} · dangling {dangling} · cycles {cycles}',
+    viewMaintenanceHint: 'Read-only report. Nothing is deleted; use memory_forget to remove nodes.',
     viewTierShort: 'short',
     viewTierLong: 'long',
     viewTierArchived: 'archived',
@@ -363,9 +374,20 @@ const TEXT = {
     viewColValue: '价值',
     viewColImp: '重要度',
     viewColPin: '置顶',
+    viewColScope: '作用域',
     viewColAbstract: '摘要',
     viewColTags: '标签',
     viewColAge: '年龄',
+    viewScopeOwn: '本会话',
+    viewScopeWorkspace: '共享',
+    viewScopeGlobal: '全局',
+    viewExternal: '外部',
+    viewDetailSignals: '访问 {access} · 未命中 {miss} · 注入 {inject}',
+    viewMaintenance: '维护检查',
+    viewMaintenanceNone: '暂无维护数据。',
+    viewMaintenanceRun: '运行检查',
+    viewMaintenanceCounts: '节点 {nodes} · 孤立 {orphans}（受保护 {protected}）· 可清理 {prune} · 陈旧会话 {stale} · 悬空 {dangling} · 环 {cycles}',
+    viewMaintenanceHint: '只读报告，不会删除任何内容；需要删除请用 memory_forget。',
     viewTierShort: '短期',
     viewTierLong: '长期',
     viewTierArchived: '归档',
@@ -512,6 +534,12 @@ const VIEW_CSS = `
 .lm-pill-archived { color: var(--dsw-alias-label-tertiary); }
 .lm-pin { color: var(--dsw-alias-state-warn-primary); }
 .lm-tag { display: inline-block; margin-right: 4px; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+.lm-scope { display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); }
+.lm-scope-own { color: var(--dsw-alias-brand-primary); }
+.lm-scope-workspace { color: var(--dsw-alias-state-warn-primary); }
+.lm-scope-global { color: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
+.lm-external { margin-left: 4px; font-size: 10px; color: var(--dsw-alias-label-tertiary); }
+.lm-maint-list { font-size: 11px; color: var(--dsw-alias-label-secondary); max-height: 120px; overflow: auto; }
 .lm-detail { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 12px; }
 .lm-detail dt { color: var(--dsw-alias-label-secondary); }
 .lm-detail dd { margin: 0; word-break: break-word; }
@@ -825,7 +853,7 @@ function NodesTable({ t, state, selectedId, onSelect }) {
   const nodes = state.nodes ?? []
   if (nodes.length === 0) return h('p', { className: 'lm-empty' }, t('viewEmpty'))
   const head = [
-    t('viewColId'), t('viewColTier'), t('viewColValue'), t('viewColImp'),
+    t('viewColId'), t('viewColTier'), t('viewColScope'), t('viewColValue'), t('viewColImp'),
     t('viewColPin'), t('viewColAbstract'), t('viewColTags'), t('viewColAge'),
   ]
   const cell = (key, content, className) => h('td', { key, className }, content)
@@ -851,6 +879,9 @@ function NodesTable({ t, state, selectedId, onSelect }) {
         }, [
           cell('id', node.id),
           cell('tier', h('span', { className: `lm-pill lm-pill-${node.tier}` }, t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`))),
+          cell('scope', h('span', null,
+            h('span', { className: `lm-scope lm-scope-${node.origin ?? 'own'}` }, t(`viewScope${(node.origin ?? 'own').charAt(0).toUpperCase()}${(node.origin ?? 'own').slice(1)}`)),
+            node.external ? h('span', { className: 'lm-external', title: t('viewExternal') }, t('viewExternal')) : null)),
           cell('value', String(node.value ?? 0)),
           cell('imp', String(node.importance ?? 0)),
           cell('pin', node.pinned ? h('span', { className: 'lm-pin', title: t('viewPinned') }, t('viewPinned')) : ''),
@@ -874,16 +905,47 @@ function DetailCard({ t, node }) {
     h('div', { className: 'lm-card-title' }, t('viewDetail'), h('span', { className: 'lm-hint' }, node.id)),
     h('dl', { className: 'lm-detail' },
       h('dt', null, t('viewColTier')), h('dd', null, t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`)),
+      h('dt', null, t('viewColScope')), h('dd', null,
+        `${t(`viewScope${(node.origin ?? 'own').charAt(0).toUpperCase()}${(node.origin ?? 'own').slice(1)}`)}${node.external ? ` · ${t('viewExternal')}` : ''}`),
       h('dt', null, t('viewColValue')), h('dd', null, t('viewDetailMetrics', {
         value: node.value ?? 0,
         imp: node.importance ?? 0,
         pin: node.pinned ? t('viewPinned') : t('viewUnpinned'),
+      })),
+      h('dt', null, t('viewDetailSignals')), h('dd', null, t('viewDetailSignals', {
+        access: node.accessCount ?? 0,
+        miss: node.missCount ?? 0,
+        inject: node.injectCount ?? 0,
       })),
       source === null ? null : [h('dt', { key: 'src' }, t('viewDetailSource', { from: source.fromSeq, to: source.toSeq })), h('dd', { key: 'srcv' }, source.sessionId)],
       (node.tags ?? []).length > 0 ? [h('dt', { key: 'tags' }, t('viewColTags')), h('dd', { key: 'tagsv' }, node.tags.join(', '))] : null),
     h('div', { className: 'lm-body' }, node.body ?? ''),
     node.bodyTruncated ? h('div', { className: 'lm-hint' }, t('viewBodyTruncated')) : null,
     node.tier === 'archived' ? h('div', { className: 'lm-hint' }, t('viewArchivedHint')) : null)
+}
+
+/** Read-only maintenance card: structured audit counts from analyze(). */
+function MaintenanceCard({ t, maintenance }) {
+  const h = React.createElement
+  const counts = maintenance?.counts
+  return h('section', { className: 'lm-card' },
+    h('div', { className: 'lm-card-title' }, t('viewMaintenance')),
+    counts === undefined || counts === null
+      ? h('p', { className: 'lm-empty' }, t('viewMaintenanceNone'))
+      : h(React.Fragment, null,
+        h('div', { className: 'lm-stats' }, t('viewMaintenanceCounts', {
+          nodes: counts.nodes ?? 0,
+          orphans: counts.orphans ?? 0,
+          protected: counts.protectedOrphans ?? 0,
+          prune: counts.pruneCandidates ?? 0,
+          stale: counts.staleSessionNodes ?? 0,
+          dangling: counts.dangling ?? 0,
+          cycles: counts.cycles ?? 0,
+        })),
+        (maintenance.staleSessionNodes ?? []).length > 0
+          ? h('div', { className: 'lm-maint-list' }, (maintenance.staleSessionNodes ?? []).join(', '))
+          : null),
+    h('div', { className: 'lm-hint' }, t('viewMaintenanceHint')))
 }
 
 /** The read-only Memory view mounted in the `conversation.view` slot. */
@@ -939,6 +1001,7 @@ function MemoryView(props) {
         ? null
         : h(React.Fragment, null,
         h(OverviewCard, { t, state }),
+        h(MaintenanceCard, { t, maintenance: state.maintenance }),
         h('section', { className: 'lm-card' },
           h('div', { className: 'lm-card-title' }, t('viewTable')),
           h(NodesTable, { t, state, selectedId, onSelect: setSelectedId })),

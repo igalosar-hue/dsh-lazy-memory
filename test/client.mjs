@@ -191,8 +191,16 @@ check('the memory view renders loaded state across all cards', () => {
       abstract: 'decision body', title: '', tags: ['sqlite'], body: 'We chose SQLite',
       ageMs: 1000, source: { fromSeq: 1, toSeq: 3, sessionId: 's1' },
       bodyTruncated: false, inIndex: true, kind: 'episode', scope: 'session',
+      origin: 'own', external: false, accessCount: 3, missCount: 0, injectCount: 1,
     }],
     blocks: [],
+    maintenance: {
+      counts: {
+        nodes: 1, orphans: 0, protectedOrphans: 0, pruneCandidates: 0,
+        staleSessionNodes: 0, dangling: 0, cycles: 0,
+      },
+      staleSessionNodes: [],
+    },
   }
   // useState call order in MemoryView: locale bump, state, error, busy, selectedId.
   useStateOverrides = [0, state, null, false, 'n00001']
@@ -200,7 +208,7 @@ check('the memory view renders loaded state across all cards', () => {
   try {
     const tree = flatten(view.component({ sessionId: 's1' }))
     const text = tree.text.join(' ')
-    for (const label of ['概览', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite']) {
+    for (const label of ['概览', '维护检查', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite', '作用域', '本会话', '访问 3', '只读报告']) {
       assert(text.includes(label), `loaded memory view was missing "${label}": ${text}`)
     }
   } finally {

@@ -135,6 +135,31 @@ test('empty input produces a stable empty dashboard', () => {
   assert.equal(state.budgets.focusIds, 0)
 })
 
+test('node rows carry scope origin and external index markers', () => {
+  const shared = {
+    id: 'n00009', kind: 'episode', tier: 'short', importance: 1, body: 'another session note',
+    abstract: 'shared note', scope: 'session', sessionId: 'other', spaceId: 'session:s1',
+    createdAt: NOW - 100,
+  }
+  const state = build({ nodes: [...nodes, shared], config: { indexMaxNodes: 40, injectIndexMaxTokens: 600 } })
+  const byId = Object.fromEntries(state.nodes.map(row => [row.id, row]))
+  assert.equal(byId.n00001.origin, 'own')
+  assert.equal(byId.n00002.origin, 'global') // permanent scope
+  assert.equal(byId.n00009.origin, 'workspace') // other session in same space
+  // The external marker is only set for nodes actually selected into the index
+  // from the reserved slot; own/global nodes are never marked external.
+  assert.equal(byId.n00001.external, false)
+  assert.equal(byId.n00002.external, false)
+  assert.equal(typeof byId.n00009.external, 'boolean')
+})
+
+test('maintenance report is passed through to the snapshot', () => {
+  const report = { counts: { nodes: 3, orphans: 1, protectedOrphans: 1, pruneCandidates: 0, staleSessionNodes: 1, dangling: 0, cycles: 0 }, staleSessionNodes: ['n00003'] }
+  const state = build({ maintenance: report })
+  assert.deepEqual(state.maintenance, report)
+  assert.equal(build().maintenance, null)
+})
+
 test('the route is registered on an exact path and disposes cleanly', () => {
   let route
   const ctx = {
@@ -215,6 +240,9 @@ atest('handler reads the per-session store, not the home store', async () => {
   assert.equal(body.nodes.length, 1)
   assert.equal(body.nodes[0].id, 'nB')
   assert.doesNotMatch(res.body, /alpha memory/)
+  assert(body.maintenance && body.maintenance.counts, 'route must include the maintenance report')
+  assert.equal(body.maintenance.counts.nodes, 1)
+  assert.equal(body.nodes[0].origin, 'own')
 })
 
 atest('handler honors auth, method guard and unknown sessions', async () => {
