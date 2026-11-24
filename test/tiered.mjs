@@ -70,6 +70,30 @@ await test('mechanical floor rises with recency, references, and re-injections',
   assert.equal(effectiveImportance({ ...all[1], importance: 1 }, all, Date.now()), 3)
 })
 
+await test('mechanical floor honors the user-facing floor* config keys', () => {
+  // Regression: the keys declared in settings/schema are floorRecencyWindowMs,
+  // floorRefThreshold and floorInjectThreshold; the old code read unprefixed
+  // names, so every user override was silently ignored.
+  const now = 1_000_000
+  const node = { id: 'n', kind: 'fact', body: 'x', createdAt: 0, lastAccessedAt: 0, injectCount: 0 }
+  const ref = { id: 'a', kind: 'episode', links: { child: 'n' }, createdAt: 0 }
+  // Recency: a wide window grants +1 to an otherwise bare node; zero does not.
+  assert.equal(mechanicalFloor(node, [], now, { floorRecencyWindowMs: 86400000 }), 1)
+  assert.equal(mechanicalFloor(node, [], now, { floorRecencyWindowMs: 0 }), 0)
+  // References: 1 incoming episode link grants +1 ref and +1 citation; raising
+  // the threshold above the count suppresses BOTH (the citation bucket used to
+  // be ungated, which made floorRefThreshold a no-op). Recency is pinned off
+  // (window 0) so these assertions isolate the reference signals instead of
+  // silently absorbing the +1 recency bucket the node also earns.
+  assert.equal(mechanicalFloor(node, [ref], now, { floorRecencyWindowMs: 0, floorRefThreshold: 1 }), 2)
+  assert.equal(mechanicalFloor(node, [ref], now, { floorRecencyWindowMs: 0, floorRefThreshold: 2 }), 0)
+  // Re-injection: injectCount 3 crosses the default threshold 2 but not 4.
+  // Recency is pinned off again so only the injection bucket is measured.
+  const hot = { ...node, injectCount: 3 }
+  assert.equal(mechanicalFloor(hot, [], now, { floorRecencyWindowMs: 0 }), 1)
+  assert.equal(mechanicalFloor(hot, [], now, { floorRecencyWindowMs: 0, floorInjectThreshold: 4 }), 0)
+})
+
 await test('normalizeNode drops malformed and normalizes importance and links', () => {
   assert.equal(normalizeNode({ text: 'x' }, 'k'), undefined)
   const n = normalizeNode({ body: ' hi ', importance: 9, injectCount: 2, links: { next: 'n2', child: ['a', 'a'] } }, 'n1')

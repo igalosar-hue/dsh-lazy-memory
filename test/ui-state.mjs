@@ -104,6 +104,29 @@ test('long bodies are truncated for display but flagged', () => {
   assert.equal(row.bodyTruncated, true)
 })
 
+test('recalls fall back to the flat guard counter (no window array)', () => {
+  // Regression: gate keeps `recalls` as a flat per-step counter with no
+  // `windows.recalls` array, so the panel used to report 0 forever.
+  const state = build({
+    gateState: {
+      focus: new Set(),
+      guard: { step: 5, windowSteps: 8, recalls: 3, overrides: 0, traceNodes: 0 },
+    },
+  })
+  assert.equal(state.budgets.recallsThisWindow, 3)
+  // A real window array still wins and is horizon-filtered, as before.
+  const windowed = build({
+    gateState: {
+      focus: new Set(),
+      guard: {
+        step: 10, windowSteps: 4, recalls: 9,
+        windows: { recalls: [{ step: 9, value: 2 }, { step: 2, value: 5 }] },
+      },
+    },
+  })
+  assert.equal(windowed.budgets.recallsThisWindow, 2)
+})
+
 test('empty input produces a stable empty dashboard', () => {
   const state = build({ nodes: [], blocks: [], gateState: {} })
   assert.deepEqual(state.tiers, { short: 0, long: 0, archived: 0 })

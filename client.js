@@ -404,7 +404,7 @@ const FIELDS = [
   { group: 'groupSoft', key: 'compactSummaryMinNodes', kind: 'number' },
   { group: 'groupSoft', key: 'compactSummaryMinChars', kind: 'number' },
   { group: 'groupSoft', key: 'compactOwnTrigger', kind: 'boolean' },
-  { group: 'groupSoft', key: 'compactThresholdRatio', kind: 'number', step: 0.05, min: 0.02, max: 0.98 },
+  { group: 'groupSoft', key: 'compactThresholdRatio', kind: 'number', step: 0.05, min: 0.05, max: 0.98 },
   { group: 'groupSoft', key: 'compactThresholdTokens', kind: 'number', min: 0, step: 1024 },
   { group: 'groupSoft', key: 'compactHeadroomTokens', kind: 'number' },
   { group: 'groupSoft', key: 'compactRetainRatio', kind: 'number', step: 0.01, min: 0.02, max: 0.97 },

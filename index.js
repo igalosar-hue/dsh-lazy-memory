@@ -44,6 +44,31 @@ export const name = 'lazy-memory'
 export const inject = ['storage', 'tools', 'llm']
 
 /**
+ * Per-store serialization of the "read prior episode → add node → link" chain.
+ * `createEpisodeNode` is called from concurrent distillation tasks; without a
+ * mutex two tasks can read the same `prior` and the second `next` write clobbers
+ * the first, breaking the episode chain. Keyed by store object so independent
+ * session stores never block each other.
+ * @type {WeakMap<object, Promise<void>>}
+ */
+const linkLocks = new WeakMap()
+
+/**
+ * Run `body` exclusively per `store`, chaining after any prior holder. Failures
+ * never break the chain: the next holder always gets a settled promise.
+ * @param {object} store - store instance used as the lock key.
+ * @param {() => Promise<any>} body - the critical section.
+ * @returns {Promise<any>} the body's result.
+ */
+function withLinkLock(store, body) {
+  const previous = linkLocks.get(store) ?? Promise.resolve()
+  let release
+  const current = new Promise(resolve => { release = resolve })
+  linkLocks.set(store, current)
+  return previous.then(body, body).finally(() => release())
+}
+
+/**
  * Install the plugin.
  * @param {any} ctx - plugin context.
  * @param {unknown} rawConfig - the row's config mapping.
@@ -363,37 +388,42 @@ export async function apply(ctx, rawConfig) {
    */
   async function createEpisodeNode(prepared, target, text, block) {
     const meta = deriveMetadata(text)
-    const prior = target.listNodes()
-      .filter(node => node.kind === 'episode' && node.sessionId === prepared.sessionId)
-      .sort((a, b) => b.createdAt - a.createdAt)[0]
-    const node = await target.addNode({
-      prefix: 'n',
-      kind: 'episode',
-      scope: 'session',
-      sessionId: prepared.sessionId,
-      spaceId: prepared.spaceId ?? spaceOf({ id: prepared.sessionId }),
-      tier: 'short',
-      turn: prepared.turn,
-      fromSeq: prepared.transcript.fromSeq,
-      toSeq: prepared.transcript.toSeq,
-      title: meta.title,
-      abstract: meta.abstract,
-      tags: meta.tags,
-      body: text,
-      importance: importanceFromText(text),
-      state: 'active',
-      tokens: block.tokens,
-      provider: resultProvider(block),
-      model: resultModel(block),
-      source: prepared.sessionId !== ''
-        ? { sessionId: prepared.sessionId, fromSeq: prepared.transcript.fromSeq, toSeq: prepared.transcript.toSeq }
-        : null,
+    // Serialize the whole read→write→link sequence per store. Concurrent tasks
+    // must not both read the same newest episode: the second `next` write would
+    // clobber the first and break the chain.
+    return withLinkLock(target, async () => {
+      const prior = target.listNodes()
+        .filter(node => node.kind === 'episode' && node.sessionId === prepared.sessionId)
+        .sort((a, b) => b.createdAt - a.createdAt)[0]
+      const node = await target.addNode({
+        prefix: 'n',
+        kind: 'episode',
+        scope: 'session',
+        sessionId: prepared.sessionId,
+        spaceId: prepared.spaceId ?? spaceOf({ id: prepared.sessionId }),
+        tier: 'short',
+        turn: prepared.turn,
+        fromSeq: prepared.transcript.fromSeq,
+        toSeq: prepared.transcript.toSeq,
+        title: meta.title,
+        abstract: meta.abstract,
+        tags: meta.tags,
+        body: text,
+        importance: importanceFromText(text),
+        state: 'active',
+        tokens: block.tokens,
+        provider: resultProvider(block),
+        model: resultModel(block),
+        source: prepared.sessionId !== ''
+          ? { sessionId: prepared.sessionId, fromSeq: prepared.transcript.fromSeq, toSeq: prepared.transcript.toSeq }
+          : null,
+      })
+      if (prior !== undefined && settings.autoLinkTurns) {
+        await target.putNode({ ...prior, links: { ...(prior.links ?? {}), next: node.id } })
+        await target.putNode({ ...node, links: { ...(node.links ?? {}), prev: prior.id } })
+      }
+      return node
     })
-    if (prior !== undefined && settings.autoLinkTurns) {
-      await target.putNode({ ...prior, links: { ...(prior.links ?? {}), next: node.id } })
-      await target.putNode({ ...node, links: { ...(node.links ?? {}), prev: prior.id } })
-    }
-    return node
   }
 
   /** Provider recorded on a block, if any. */
@@ -562,12 +592,20 @@ export async function apply(ctx, rawConfig) {
       // than a duplicate producer.
       const session = payload?.agent?.session
       const windows = planBatches(session, value.turn, settings)
-      if (windows.length > 1) {
+      if (windows.length > 0) {
+        // Route every sealed window through the guarded scheduler, including a
+        // single window. The old `> 1` check let a one-window turn fall back to
+        // plain `schedule(value)` (key `s:<turn>`), which raced with a mid-turn
+        // `scheduleWindow` task (key `s:<turn>:<seq>`) still in flight and could
+        // distil the same turn twice. `scheduleWindow` adds the `:fromSeq` key
+        // and the persistent findNodeByWindow guard, so both paths dedup alike.
         for (const window of windows) {
           scheduleWindow(session, value.sessionId, value.turn, value.store, window)
         }
         return
       }
+      // No sealed step windows (e.g. a step-less/empty turn): the whole-turn
+      // fallback remains the only thing to distil.
       schedule(value)
     }, (error) => {
       store.lastError = error instanceof Error ? error.message : String(error)

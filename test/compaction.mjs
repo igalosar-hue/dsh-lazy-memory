@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import {
   regionText, buildNodeSummary, nodesAreSubstantial, installCompactionPatch, enginePatched,
-  summaryCanShrink, summaryBudgetChars,
+  summaryCanShrink, summaryBudgetChars, offlineCheckpoint, MIN_SHRINKABLE_REGION,
 } from '../lib/compaction-engine.js'
 import { engineConfigFromSettings, previewThresholds, effectiveTokenCap, withTokenCap, COMPACT_TOKEN_FLOOR } from '../lib/compaction-policy.js'
 
@@ -274,6 +274,82 @@ await test('compactFallbackToModel=false keeps compaction model-free even when t
   assert.equal(out.provider, '')
   assert.equal(out.model, '')
   assert.deepEqual(modes, ['nodes-thin'])
+  handle.restore()
+})
+
+await test('offline checkpoint always shrinks below a tiny span without the model', async () => {
+  // Regression: with compactFallbackToModel=false an oversized checkpoint used
+  // to be returned unconditionally, so the host threw `summary is not smaller
+  // than the shadowed content` and aborted compaction.
+  const nodes = [
+    { id: 'n1', title: 'one', body: 'x'.repeat(400), state: 'active' },
+    { id: 'n2', title: 'two', body: 'y'.repeat(400), state: 'active' },
+  ]
+  // The fixed ~344-char framing sets a hard floor: no replacement of ANY shape
+  // can be cheaper than a span shorter than MIN_SHRINKABLE_REGION, so the
+  // contract is "wins for every compactable region", not "wins for every span".
+  for (const region of ['z'.repeat(2000), 'w'.repeat(MIN_SHRINKABLE_REGION + 400)]) {
+    const summary = offlineCheckpoint({ sessionId: 's1', nodes, budget: 3000, region })
+    const text = summary.map(block => block.text ?? '').join('')
+    assert.equal(summaryCanShrink(text, region), true, `region length ${region.length}`)
+  }
+  // Below the floor the checkpoint is already as small as it can be, so the
+  // guard correctly reports the loss instead of lying about the arithmetic.
+  const tiny = 'x'.repeat(MIN_SHRINKABLE_REGION - 300)
+  const tinyText = offlineCheckpoint({ sessionId: 's1', nodes, budget: 3000, region: tiny })
+    .map(block => block.text ?? '').join('')
+  assert.equal(summaryCanShrink(tinyText, tiny), false)
+  // A 120-char span is far below the floor and must also be reported as lost.
+  assert.equal(summaryCanShrink(tinyText, 'x'.repeat(120)), false)
+  // End to end: the model must never be called even when the node summary loses.
+  class Engine {
+    async summarize() { return { summary: 'original', provider: 'model', model: 'm' } }
+  }
+  const engine = new Engine()
+  const modes = []
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    sessionIdFor() { return 's1' },
+    nodesFor() { return nodes },
+    allowModelFallback() { return false },
+    onSummary(_agent, mode) { modes.push(mode) },
+  })
+  const input = { messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(80) }] }] }
+  const out = await engine.summarize(input, {}, undefined)
+  assert.notEqual(out.summary, 'original')
+  assert.equal(out.provider, '')
+  assert.equal(modes.some(mode => mode.startsWith('nodes')), true)
+  handle.restore()
+})
+
+await test('the offline last resort still sees the region it is sizing against', async () => {
+  // Regression: `fullRegion` was declared inside the active-host branch but read
+  // by the last-resort fallback after it, so any call that reached that fallback
+  // threw ReferenceError instead of returning a checkpoint.
+  const nodes = [
+    { id: 'n1', title: 'one', body: 'x'.repeat(400), state: 'active' },
+    { id: 'n2', title: 'two', body: 'y'.repeat(400), state: 'active' },
+  ]
+  class Engine {
+    async summarize() { return { summary: 'original', provider: 'model', model: 'm' } }
+  }
+  const engine = new Engine()
+  const modes = []
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    sessionIdFor() { return 's1' },
+    nodesFor() { return nodes },
+    allowModelFallback() { return false },
+    onSummary(_agent, mode) { modes.push(mode) },
+  })
+  // Too small for any checkpoint to win, so the call must reach the fallback.
+  const input = { messages: [{ role: 'user', content: [{ type: 'text', text: 'tiny' }] }] }
+  const out = await engine.summarize(input, {}, undefined)
+  assert.equal(out.provider, '')
+  assert.notEqual(out.summary, 'original')
+  assert.equal(modes.includes('nodes-offline-last-resort'), true)
   handle.restore()
 })
 

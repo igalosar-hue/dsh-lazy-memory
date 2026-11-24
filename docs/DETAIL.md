@@ -185,7 +185,11 @@ shipped transaction rejects any replacement that is not strictly smaller than th
 content it shadows (`summary is not smaller than the shadowed content`). When a
 span is too small to hold even a minimal checkpoint and the model is allowed, the
 patch defers to the shipped summarizer instead of offering a replacement that is
-guaranteed to be refused.
+guaranteed to be refused. With the model forbidden it degrades to a pointer
+checkpoint (node ids plus a recall hint) rather than breaking the no-LLM promise,
+and below `MIN_SHRINKABLE_REGION` — where the fixed framing alone already costs
+more than the span — no replacement of any shape can win, so that case is
+reported instead of retried.
 
 ## Limitations
 

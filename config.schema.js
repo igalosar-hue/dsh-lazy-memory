@@ -148,7 +148,7 @@ export const Config = z.object({
       + 'Off means compaction stays deterministic even then: a thin node checkpoint replaces the region.'),
   compactOwnTrigger: z.boolean().default(true).volatile()
     .description('Use lazy-memory thresholds instead of compaction-basic config. Off keeps the engine defaults.'),
-  compactThresholdRatio: z.number().default(0.6).volatile()
+  compactThresholdRatio: z.number().min(0.05).max(1).default(0.6).volatile()
     .description('Context-window fraction that triggers compaction (own trigger).'),
   compactThresholdTokens: z.number().default(0).volatile()
     .description('Absolute token cap for the trigger: the smaller of this and the ratio threshold wins. '
