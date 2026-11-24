@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Distilled memory">
+  <!-- Three distilled units; the top one is swapped into the context, the
+       bottom one is outlined because it is parked. The dot is permanent memory. -->
+  <rect x="6" y="7.5" width="17" height="5" rx="2.5" fill="#4F7CF7"/>
+  <rect x="6" y="15" width="17" height="5" rx="2.5" fill="#8FA3C8"/>
+  <rect x="6.8" y="23.3" width="15.4" height="3.4" rx="1.7" fill="none" stroke="#8FA3C8" stroke-width="1.6"/>
+  <circle cx="28" cy="10" r="2.8" fill="#17A673"/>
+</svg>

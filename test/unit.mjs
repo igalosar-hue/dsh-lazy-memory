@@ -1,0 +1,597 @@
+/**
+ * Unit tests for the pure modules and the store's persistence behaviour.
+ *
+ * Run with: node test/unit.mjs
+ * The fake storage unit mirrors the KvUnit contract, so no host is needed.
+ */
+
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { estimateTokens, hashText, truncateMiddle, bound, positiveNumber, bool, readString, shortId } from '../lib/util.js'
+import { collectTurn, latestSelection, textOf, messageOf, renderDistillRequest } from '../lib/transcript.js'
+import { cleanupDistillation, resolveRoute } from '../lib/distill.js'
+import {
+  buildPayload,
+  buildSnapshotMessage,
+  renderEmptySnapshotText,
+  renderSnapshotText,
+  selectActiveBlocks,
+  selectActiveMemories,
+  SOURCE_KIND,
+} from '../lib/payload.js'
+import { normalizeBlock, normalizeMemory, Store, UNIT } from '../lib/store.js'
+import { TABLES } from '../lib/portability.js'
+import { openFolderUnit } from '../lib/folder-unit.js'
+import { createStoreHub } from '../lib/store-hub.js'
+import { validateConfig, liveSettings, DEFAULTS } from '../lib/settings.js'
+
+let passed = 0
+/**
+ * Run one named check.
+ * @param {string} label - test label.
+ * @param {() => void | Promise<void>} body - assertions.
+ */
+async function test(label, body) {
+  try {
+    await body()
+    passed += 1
+    console.log(`ok   ${label}`)
+  } catch (error) {
+    console.error(`FAIL ${label}`)
+    console.error(error)
+    process.exitCode = 1
+  }
+}
+
+/** Deep clone for the fake medium, which must not alias stored objects. */
+const clone = value => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
+
+/**
+ * Build a KvUnit look-alike backed by plain objects.
+ * @param {{tables?: object, global?: any}} initial - starting contents.
+ * @returns {any} the fake unit.
+ */
+function fakeUnit(initial = {}) {
+  const tables = { blocks: {}, memories: {}, nodes: {}, trace_failures: {}, ...clone(initial.tables ?? {}) }
+  let global = clone(initial.global ?? null)
+  return {
+    tables,
+    globalValue: () => global,
+    async loadAll() {
+      return { tables: clone(tables), global: clone(global) }
+    },
+    async putRecord(table, key, value) {
+      tables[table] = tables[table] ?? {}
+      tables[table][key] = clone(value)
+    },
+    async deleteRecord(table, key) {
+      if (tables[table] !== undefined) delete tables[table][key]
+    },
+    async deleteRecords(table, keys) {
+      for (const key of keys) await this.deleteRecord(table, key)
+    },
+    async setGlobal(value) {
+      global = clone(value)
+    },
+    async close() {},
+  }
+}
+
+/** A session look-alike with `seq` and `eventAt`. */
+function fakeSession(events) {
+  return {
+    id: 'session-abcdef0123456789',
+    seq: events.length,
+    eventAt(index) {
+      return events[index]
+    },
+  }
+}
+
+await test('estimateTokens uses a four-character ratio', () => {
+  assert.equal(estimateTokens(''), 0)
+  assert.equal(estimateTokens('a'.repeat(400)), 100)
+})
+
+await test('hashText is stable and content-sensitive', () => {
+  assert.equal(hashText('memory'), hashText('memory'))
+  assert.notEqual(hashText('memory'), hashText('memorx'))
+  assert.match(hashText('memory'), /^[0-9a-f]{8}$/)
+})
+
+await test('truncateMiddle keeps a head and tail within the bound', () => {
+  const text = 'x'.repeat(1000)
+  const result = truncateMiddle(text, 100)
+  assert.equal(result.length <= 100, true)
+  assert.match(result, /truncated/)
+})
+
+await test('shortId drops the fixed session- prefix so ids stay informative', () => {
+  assert.equal(shortId('session-3039ede3-317a-4d08-85a9-1dccab46b3f3'), '3039ede3')
+  assert.equal(shortId('3039ede3-317a'), '3039ede3')
+  // Distinct sessions must not collapse to one header.
+  assert.notEqual(shortId('session-aaaaaaaa-1'), shortId('session-bbbbbbbb-1'))
+  for (const empty of ['', 'session-', null, undefined, 42]) {
+    assert.equal(shortId(empty), 'unknown')
+  }
+})
+
+await test('bound clips with an ellipsis', () => {
+  assert.equal(bound('abcdef', 4), 'abc…')
+  assert.equal(bound('abc', 4), 'abc')
+})
+
+await test('config readers fall back on invalid values', () => {
+  assert.equal(positiveNumber(-1, 5, 1), 5)
+  assert.equal(positiveNumber(7, 5, 1), 7)
+  assert.equal(bool('yes', true), true)
+  assert.equal(readString('  x  ', ''), 'x')
+  assert.equal(readString(3, 'fallback'), 'fallback')
+})
+
+await test('message and text extraction tolerate bare and wrapped events', () => {
+  const bare = { data: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }
+  const wrapped = { data: { message: { content: [{ type: 'text', text: 'there' }] }, usage: {} } }
+  assert.equal(textOf(messageOf(bare)), 'hi')
+  assert.equal(textOf(messageOf(wrapped)), 'there')
+  assert.equal(textOf(messageOf({ data: {} })), '')
+})
+
+await test('collectTurn reads one turn, names tools, and skips its own snapshots', () => {
+  const events = [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'first question' }], source: { kind: 'user' } } },
+    { type: 'assistant/message', data: { role: 'assistant', content: [{ type: 'text', text: 'first answer' }] } },
+    { type: 'turn/start', data: { turn: 2 } },
+    { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'second question' }], source: { kind: 'user' } } },
+    { type: 'tool/call', data: { callId: 'call-1', name: 'grep' } },
+    { type: 'tool/result', data: { source: { kind: 'tool', callId: 'call-1' }, content: [{ type: 'text', text: 'many matches' }] } },
+    { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'SNAPSHOT' }], source: { kind: SOURCE_KIND } } },
+    { type: 'assistant/message', data: { role: 'assistant', content: [{ type: 'text', text: 'second answer' }] } },
+  ]
+  const session = fakeSession(events)
+  const first = collectTurn(session, 1)
+  assert.equal(first.found, true)
+  assert.match(first.text, /first question/)
+  assert.doesNotMatch(first.text, /second/)
+  const second = collectTurn(session, 2)
+  assert.match(second.text, /second question/)
+  assert.match(second.text, /Tool\(grep\): many matches/)
+  assert.match(second.text, /second answer/)
+  assert.doesNotMatch(second.text, /SNAPSHOT/)
+  assert.equal(collectTurn(session, 9).found, false)
+})
+
+await test('latestSelection reads the newest request header route', () => {
+  const session = fakeSession([
+    { type: 'request/header', data: { header: { config: { provider: 'deepseek', model: 'v3' } } } },
+    { type: 'user/message', data: { content: [{ type: 'text', text: 'x' }] } },
+    { type: 'request/header', data: { header: { config: { provider: 'other', model: 'm2' } } } },
+  ])
+  assert.deepEqual(latestSelection(session), { provider: 'other', model: 'm2' })
+  assert.deepEqual(latestSelection(fakeSession([])), {})
+})
+
+await test('renderDistillRequest frames the transcript', () => {
+  const text = renderDistillRequest(3, 'User: hi')
+  assert.match(text, /turn 3/)
+  assert.match(text, /<transcript>\nUser: hi\n<\/transcript>/)
+})
+
+await test('cleanupDistillation strips fences and normalizes bullets', () => {
+  const result = cleanupDistillation('```\nHere is the summary:\n- one\n* two\nthree\n```')
+  assert.equal(result.split('\n').length, 3)
+  assert.match(result, /^- one$/m)
+  assert.doesNotMatch(result, /Here is/)
+})
+
+await test('resolveRoute prefers config and falls back to the session', () => {
+  const session = fakeSession([{ type: 'request/header', data: { header: { config: { provider: 'p', model: 'm' } } } }])
+  assert.deepEqual(resolveRoute({ provider: 'cfg', model: 'cfgm' }, session), { provider: 'cfg', model: 'cfgm' })
+  assert.deepEqual(resolveRoute({ provider: '', model: '' }, session), { provider: 'p', model: 'm' })
+  assert.throws(() => resolveRoute({ provider: '', model: '' }, fakeSession([])), /no provider\/model route/)
+})
+
+await test('selectActiveBlocks honors state, order, count, and budget', () => {
+  const blocks = [
+    { id: 'b1', state: 'active', createdAt: 1, text: 'a'.repeat(40), tokens: 10 },
+    { id: 'b2', state: 'parked', createdAt: 2, text: 'b'.repeat(40), tokens: 10 },
+    { id: 'b3', state: 'active', createdAt: 3, text: 'c'.repeat(400), tokens: 100 },
+    { id: 'b4', state: 'active', createdAt: 4, text: 'd'.repeat(40), tokens: 10 },
+  ]
+  const selected = selectActiveBlocks(blocks, { maxBlocks: 2, maxTokens: 500 })
+  assert.deepEqual(selected.map(block => block.id), ['b4', 'b3'])
+  const bounded = selectActiveBlocks(blocks, { maxBlocks: 5, maxTokens: 15 })
+  assert.deepEqual(bounded.map(block => block.id), ['b4'])
+})
+
+await test('selectActiveMemories is oldest-first and budget bounded', () => {
+  const memories = [
+    { id: 'm1', state: 'active', createdAt: 2, text: 'second' },
+    { id: 'm2', state: 'active', createdAt: 1, text: 'first' },
+    { id: 'm3', state: 'parked', createdAt: 3, text: 'parked' },
+  ]
+  assert.deepEqual(selectActiveMemories(memories, {}).map(memory => memory.id), ['m2', 'm1'])
+})
+
+await test('buildPayload and buildSnapshotMessage carry a snapshot source', () => {
+  const built = buildPayload({
+    sessionId: 'abcdef012345',
+    blocks: [{ id: 'b00001', state: 'active', createdAt: 1, turn: 2, text: 'decided X', tokens: 3 }],
+    memories: [{ id: 'm00001', state: 'active', createdAt: 1, text: 'user prefers tabs' }],
+    maxBlocks: 8,
+    maxBlockTokens: 800,
+    maxMemoryTokens: 400,
+  })
+  assert.match(built.text, /b00001/)
+  assert.match(built.text, /Permanent memory/)
+  assert.notEqual(built.hash, '')
+  const message = buildSnapshotMessage({ sessionId: 'abcdef012345', payload: built, nonce: 3 })
+  assert.equal(message.role, 'user')
+  assert.equal(message.source.kind, SOURCE_KIND)
+  assert.equal(message.source.form, 'snapshot')
+  assert.equal(message.source.sections.length, 2)
+  assert.equal(message.content[0].type, 'text')
+  assert.match(message.id, /^lazy-memory-/)
+  assert.match(message.id, /-3$/)
+  assert.match(buildSnapshotMessage({ sessionId: 'abcdef012345', payload: built }).id, /[0-9a-f]{8}$/)
+})
+
+await test('empty selections render nothing', () => {
+  const built = buildPayload({
+    sessionId: 's',
+    blocks: [{ id: 'b1', state: 'parked', createdAt: 1, text: 'x' }],
+    memories: [],
+    maxBlocks: 8,
+    maxBlockTokens: 800,
+    maxMemoryTokens: 400,
+  })
+  assert.equal(built.text, '')
+  assert.equal(built.hash, '')
+  assert.equal(renderSnapshotText({ sessionId: 's', blocks: [], memories: [] }), '')
+  // The emptied set still needs its own snapshot, or the last one keeps lying.
+  const blank = renderEmptySnapshotText('s')
+  assert.match(blank, /No distilled blocks are swapped in/)
+  assert.match(blank, /supersedes it/)
+})
+
+await test('record normalization rejects junk and fills defaults', () => {
+  assert.equal(normalizeBlock({ text: '' }, 'k'), undefined)
+  assert.equal(normalizeBlock({ text: 'x', state: 'bogus' }, 'k'), undefined)
+  const block = normalizeBlock({ text: '  kept  ', state: 'active' }, 'b00009')
+  assert.equal(block.id, 'b00009')
+  assert.equal(block.text, 'kept')
+  assert.equal(block.tokens, 2)
+  assert.equal(normalizeMemory({ text: 'y', state: 'parked' }, 'm1').state, 'parked')
+  assert.equal(normalizeMemory({ text: 'y', state: 'active' }, 'm1').sourceBlock, '')
+})
+
+await test('Store persists blocks, memories, counters, and pruning', async () => {
+  const unit = fakeUnit()
+  const store = new Store(unit, { label: 'json (home)' }, () => {})
+  await store.load()
+  const first = await store.addBlock({
+    sessionId: 's1', turn: 1, fromSeq: 0, toSeq: 4, text: 'first block', provider: 'p', model: 'm', active: true, keepBlocks: 10,
+  })
+  assert.equal(first.id, 'b00001')
+  assert.equal(unit.tables.blocks.b00001.text, 'first block')
+  const parked = await store.setBlockState('b00001', 'parked')
+  assert.equal(parked.state, 'parked')
+  const second = await store.addBlock({
+    sessionId: 's1', turn: 2, fromSeq: 5, toSeq: 9, text: 'second block', active: true, keepBlocks: 1,
+  })
+  assert.equal(second.id, 'b00002')
+  assert.equal(store.getBlock('b00001'), undefined, 'the parked block is pruned beyond the keep window')
+  const memory = await store.addMemory({ text: 'durable fact', sourceBlock: 'b00002' })
+  assert.equal(memory.id, 'm00001')
+  assert.equal(unit.tables.memories.m00001.sourceBlock, 'b00002')
+  assert.equal(unit.globalValue().counter.block, 2)
+  assert.equal(unit.globalValue().counter.memory, 1)
+  await store.deleteBlock('b00002')
+  assert.equal(unit.tables.blocks.b00002, undefined)
+  await store.deleteMemory('m00001')
+  assert.equal(unit.tables.memories.m00001, undefined)
+  const summary = store.status()
+  assert.equal(summary.blocks, 0)
+  assert.equal(summary.memories, 0)
+  await store.close()
+  await assert.rejects(
+    () => store.addBlock({ sessionId: 's1', turn: 3, fromSeq: 0, toSeq: 1, text: 'late', active: true, keepBlocks: 10 }),
+    /store is closed/,
+  )
+})
+
+await test('Store.findNodeByWindow dedups a persisted transcript window', async () => {
+  const unit = fakeUnit()
+  const store = new Store(unit, { label: 'json (home)' }, () => {})
+  await store.load()
+  assert.equal(store.findNodeByWindow('s1', 3, 9), undefined)
+  await store.addNode({
+    prefix: 'n', kind: 'episode', scope: 'session', sessionId: 's1',
+    fromSeq: 3, toSeq: 9, body: 'window body', tokens: 5,
+    source: { sessionId: 's1', fromSeq: 3, toSeq: 9 },
+  })
+  assert.ok(store.findNodeByWindow('s1', 3, 9) !== undefined, 'exact window is covered')
+  assert.equal(store.findNodeByWindow('s1', 3, 8), undefined, 'different end is not covered')
+  assert.equal(store.findNodeByWindow('s2', 3, 9), undefined, 'other session is not covered')
+  await store.close()
+})
+
+await test('Store drops malformed records but keeps the unit usable', async () => {
+  const unit = fakeUnit({
+    tables: {
+      blocks: { good: { id: 'good', text: 'fine', state: 'active' }, bad: { text: 'nope' } },
+      memories: {},
+    },
+  })
+  const warnings = []
+  const store = new Store(unit, { label: 'json (home)' }, message => warnings.push(message))
+  await store.load()
+  assert.deepEqual(store.listBlocks().map(block => block.id), ['good'])
+  assert.equal(warnings.some(message => /malformed stored block 'bad'/.test(message)), true)
+  // The v1→v2 logical migration materialized the good block as a node.
+  assert.equal(store.listNodes().length, 1)
+})
+
+await test('Store.open reports a missing backend clearly', async () => {
+  const ctx = { storage: { backend: { names: () => [], get: () => undefined } } }
+  await assert.rejects(() => Store.open(ctx, { storageBackend: '' }, () => {}), /no storage backend/)
+})
+
+await test('the storage unit name satisfies the host unit-name rule', () => {
+  // The host rejects a unit name outside /^[a-z][a-z0-9_]*$/; a hyphen here made
+  // the whole plugin stand inert once, so the name is asserted at the source.
+  const source = readFileSync(new URL('../lib/store.js', import.meta.url), 'utf8')
+  const declared = /name: '([^']+)',\s*\n\s*version: 1/.exec(source)
+  assert.notEqual(declared, null)
+  assert.match(declared[1], /^[a-z][a-z0-9_]*$/)
+})
+
+await test('validateConfig defaults, rejects half a route, and rejects skewed budgets', () => {
+  const defaults = validateConfig({})
+  assert.equal(defaults.enabled, true)
+  assert.equal(defaults.injectMaxTokens, 800)
+  assert.equal(defaults.observerConcurrency, 1)
+  assert.equal(defaults.memoryScope, 'home')
+  assert.equal(defaults.memoryDir, '.dsh-memory')
+  assert.throws(() => validateConfig({ provider: 'p' }), /set together/)
+  assert.throws(() => validateConfig({ maxOutputTokens: 20000, injectMaxTokens: 100 }), /far above/)
+  assert.throws(() => validateConfig({ memoryScope: 'cloud' }), /memoryScope/)
+  assert.throws(() => validateConfig({ memoryDir: '  ' }), /memoryDir/)
+  const pinned = validateConfig({ provider: 'p', model: 'm', injectMaxTokens: 2000 })
+  assert.equal(pinned.provider, 'p')
+})
+
+// ---- work-folder storage (folder unit + resolver) ---------------------------------
+
+/** A throwaway directory for one folder-store test. */
+function scratch() {
+  return mkdtempSync(path.join(tmpdir(), 'lazy-memory-'))
+}
+
+/**
+ * Build a fake storage service whose single backend hands out one shared unit.
+ * @returns {any} the fake service context.
+ */
+function fakeStorageContext() {
+  const unit = fakeUnit()
+  const backend = {
+    kv: { open: async () => unit },
+    close: async () => {},
+  }
+  return {
+    unit,
+    ctx: { storage: { backend: { names: () => ['json'], get: () => backend } } },
+  }
+}
+
+await test('a folder unit persists records and leaves no temporary file', async () => {
+  const directory = scratch()
+  const opened = openFolderUnit({
+    directory, name: 'lazy_memory', version: 1, tables: ['blocks', 'memories'], hasGlobal: true,
+  })
+  assert.equal(opened.existed, false)
+  await opened.unit.putRecord('blocks', 'b00001', { id: 'b00001', text: 'x', state: 'active' })
+  await opened.unit.setGlobal({ counter: { block: 1, memory: 0 } })
+  await opened.unit.close()
+  const files = readdirSync(directory).sort()
+  assert.deepEqual(files, ['lazy_memory.json'])
+  const again = openFolderUnit({
+    directory, name: 'lazy_memory', version: 1, tables: ['blocks', 'memories'], hasGlobal: true,
+  })
+  assert.equal(again.existed, true)
+  const snapshot = await again.unit.loadAll()
+  assert.equal(snapshot.tables.blocks.b00001.text, 'x')
+  assert.equal(snapshot.global.counter.block, 1)
+  await again.unit.deleteRecord('blocks', 'b00001')
+  assert.equal((await again.unit.loadAll()).tables.blocks.b00001, undefined)
+  await again.unit.close()
+})
+
+await test('a corrupt or newer folder document is quarantined, not lost', async () => {
+  const directory = scratch()
+  const file = path.join(directory, 'lazy_memory.json')
+  writeFileSync(file, '{this is not json')
+  const corrupt = openFolderUnit({
+    directory, name: 'lazy_memory', version: 1, tables: ['blocks'], hasGlobal: true, warn: () => {},
+  })
+  assert.equal(corrupt.reason, 'corrupt')
+  assert.equal(corrupt.existed, false)
+  assert.equal(readdirSync(directory).some(name => name.includes('.corrupt-')), true)
+  await corrupt.unit.close()
+
+  writeFileSync(file, JSON.stringify({ unit: { name: 'lazy_memory', version: 99 } }))
+  const newer = openFolderUnit({
+    directory, name: 'lazy_memory', version: 1, tables: ['blocks'], hasGlobal: true, warn: () => {},
+  })
+  assert.equal(newer.reason, 'newer')
+  await newer.unit.close()
+})
+
+await test('workspace scope resolves a store inside the session work folder', async () => {
+  const directory = scratch()
+  writeFileSync(path.join(directory, 'marker.txt'), '')
+  const settings = liveSettings({ memoryScope: 'workspace', workspaceMigrate: false, workspaceGitignore: false })
+  const hub = createStoreHub({ ctx: {}, settings, warn: () => {} })
+  const session = { meta: { cwd: directory } }
+  const store = await hub.resolve(session)
+  assert.match(store.label, /workspace: .*lazy_memory\.json$/)
+  assert.equal(store === await hub.resolve(session), true, 'the same folder keeps one store')
+  await store.addBlock({
+    sessionId: 's1', turn: 1, fromSeq: 0, toSeq: 2, text: 'folder fact', active: true, keepBlocks: 10,
+  })
+  const target = path.join(directory, '.dsh-memory', 'lazy_memory.json')
+  assert.equal(existsSync(target), true)
+  assert.match(readFileSync(target, 'utf8'), /folder fact/)
+  await hub.closeAll()
+})
+
+await test('a missing cwd and an unusable folder fall back to the home store', async () => {
+  const directory = scratch()
+  const storage = fakeStorageContext()
+  const noCwd = createStoreHub({
+    ctx: storage.ctx,
+    settings: liveSettings({ memoryScope: 'workspace', workspaceMigrate: false }),
+    warn: () => {},
+  })
+  const fallback = await noCwd.resolve({ meta: {} })
+  assert.match(fallback.note, /no working directory/)
+  await noCwd.closeAll()
+
+  // A caller-supplied directory reader (the host workingDirectory service) wins.
+  const supplied = createStoreHub({
+    ctx: storage.ctx,
+    settings: liveSettings({ memoryScope: 'workspace', workspaceMigrate: false, workspaceGitignore: false }),
+    warn: () => {},
+    sessionDirectory: () => directory,
+  })
+  const resolved = await supplied.resolve({ meta: {} })
+  assert.match(resolved.label, /workspace: /)
+  await supplied.closeAll()
+
+  // A regular file where the folder should be makes the folder unusable.
+  writeFileSync(path.join(directory, 'blocked'), '')
+  const blocked = createStoreHub({
+    ctx: storage.ctx,
+    settings: liveSettings({ memoryScope: 'workspace', memoryDir: 'blocked/memory', workspaceMigrate: false }),
+    warn: () => {},
+  })
+  const store = await blocked.resolve({ meta: { cwd: directory } })
+  assert.match(store.note, /workspace store unavailable/)
+  assert.equal(existsSync(path.join(directory, 'blocked', 'memory')), false)
+  await blocked.closeAll()
+})
+
+await test('the first workspace store copies permanent memories once', async () => {
+  const directory = scratch()
+  const storage = fakeStorageContext()
+  const { DSH_HOME } = process.env
+  const isolatedHome = scratch()
+  process.env.DSH_HOME = isolatedHome
+  try {
+    // The home store is SQLite now. Seed it through a hub so migration reads
+    // from the same backend the plugin actually uses.
+    const seedHub = createStoreHub({
+      ctx: storage.ctx, settings: liveSettings({}), warn: () => {},
+    })
+    const home = await seedHub.openHome()
+    await home.addMemory({ text: 'durable fact', sourceBlock: 'b00009' })
+    await home.addBlock({
+      sessionId: 's1', turn: 1, fromSeq: 0, toSeq: 1, text: 'session block', active: true, keepBlocks: 10,
+    })
+    await seedHub.closeAll()
+
+    const settings = liveSettings({ memoryScope: 'workspace', workspaceGitignore: false })
+    const hub = createStoreHub({ ctx: storage.ctx, settings, warn: () => {} })
+    const store = await hub.resolve({ meta: { cwd: directory } })
+    assert.deepEqual(store.listMemories().map(memory => memory.text), ['durable fact'])
+    assert.equal(store.listBlocks().length, 0, 'blocks are session-scoped and are not copied')
+    assert.equal(store.global.migratedFrom, 'home')
+    await hub.closeAll()
+
+    // A second hub over the same folder must not copy the home memory again.
+    const second = createStoreHub({ ctx: storage.ctx, settings, warn: () => {} })
+    const reopened = await second.resolve({ meta: { cwd: directory } })
+    assert.equal(reopened.listMemories().length, 1)
+    await second.closeAll()
+  } finally {
+    if (DSH_HOME === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = DSH_HOME
+  }
+})
+
+await test('every unit descriptor name satisfies the backend name grammar', async () => {
+  // The json backend validates the descriptor with UNIT_NAME_RE and rejects the
+  // whole open on a bad name, which used to leave the row active but inert.
+  const UNIT_NAME_RE = /^[a-z][a-z0-9_]*$/
+  assert.match(UNIT.name, UNIT_NAME_RE)
+  for (const table of UNIT.tables) {
+    assert.match(table, UNIT_NAME_RE, `table name '${table}' must match UNIT_NAME_RE`)
+  }
+  assert.equal(new Set(UNIT.tables).size, UNIT.tables.length, 'table names are unique')
+  assert.deepEqual([...UNIT.tables].sort(), [...TABLES].sort(), 'UNIT.tables and portability TABLES agree')
+})
+
+await test('the config schema agrees with the runtime defaults', async () => {
+  // The schema drives the settings form; DEFAULTS drives behaviour. When the
+  // two disagree the form advertises a value the runtime silently replaces.
+  const { Config } = await import('../config.schema.js')
+  const fields = Config.dict
+  assert.deepEqual(
+    Object.keys(fields).sort(),
+    Object.keys(DEFAULTS).sort(),
+    'every runtime default has a schema field and vice versa',
+  )
+  /** Pull the declared default out of one zod field, whatever its wrapper. */
+  const declaredDefault = (field) => {
+    if (field?.meta?.default !== undefined) return field.meta.default
+    for (const ref of Object.values(field?.refs ?? {})) {
+      if (ref?.meta?.default !== undefined) return ref.meta.default
+    }
+    return undefined
+  }
+  const mismatches = []
+  for (const [key, field] of Object.entries(fields)) {
+    const declared = declaredDefault(field)
+    if (declared === undefined) continue
+    if (declared !== DEFAULTS[key]) mismatches.push(`${key}: schema=${declared} runtime=${DEFAULTS[key]}`)
+  }
+  assert.deepEqual(mismatches, [], 'schema and runtime defaults must not drift')
+})
+
+await test('a rejected unit descriptor surfaces as a config error instead of going inert', async () => {
+  const storage = fakeStorageContext()
+  // Simulate the json backend's validation rejection.
+  storage.ctx.storage.backend.get('json').kv.open = async () => {
+    const error = new Error("invalid table name 'traceFailures' in unit 'lazy_memory'")
+    error.code = 'malformed-medium'
+    throw error
+  }
+  await assert.rejects(
+    () => Store.open(storage.ctx, { storageBackend: '' }, () => {}),
+    error => error.code === 'LAZY_MEMORY_CONFIG' && /storage rejected the unit descriptor/.test(error.message),
+  )
+})
+
+await test('a pre-validation trace table is still read on load', async () => {
+  const unit = fakeUnit({
+    tables: {
+      nodes: {},
+      // Written by a build whose descriptor used the camelCase name.
+      traceFailures: [{ id: 'f1', query: 'legacy', at: 1 }],
+    },
+  })
+  const store = await Store.fromUnit(unit, { label: 'test' }, () => {})
+  assert.equal(store.traceFailures.length, 1)
+  assert.equal(store.traceFailures[0].id, 'f1')
+  // The next write goes to the corrected table and carries the legacy entry along.
+  await store.recordTraceFailure({ id: 'f2', query: 'fresh' })
+  assert.equal(unit.tables.trace_failures.log.length, 2)
+  assert.deepEqual(unit.tables.trace_failures.log.map(entry => entry.id), ['f1', 'f2'])
+  assert.equal(unit.tables.traceFailures.log, undefined, 'no write lands on the legacy table')
+  await store.close()
+})
+
+console.log(`\n${passed} checks passed`)

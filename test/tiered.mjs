@@ -1,0 +1,492 @@
+/**
+ * Unit tests for the tiered-memory layer: nodes, index/recall/search, tracing
+ * decisions, local maintenance, batching, and standalone compaction planning.
+ * Run with: node test/tiered.mjs
+ */
+
+import assert from 'node:assert/strict'
+import {
+  bucketOf, bucketFromLegacy, clampUnit, mechanicalFloor, effectiveImportance, desireToHops,
+  normalizeNode, tokenizeTags, deriveMetadata, addLink, linkTargets, formatNodeId,
+} from '../lib/nodes.js'
+import {
+  buildIndex, buildIndexMessage, buildReminderMessage, indexLine, rankNodes, renderRecall, searchNodes,
+  decideTrace, chooseMode, decayDesire, renderEmptyIndexText, shouldBumpInjection,
+  injectionFingerprint, indexDecision,
+} from '../lib/tiered.js'
+import {
+  rootsOf, reachableFromRoots, analyze, renderMaintenanceReport,
+} from '../lib/maintenance.js'
+import { planBatches, planStepWindow, readWindow } from '../lib/batching.js'
+import { validateConfig, DEFAULTS } from '../lib/settings.js'
+
+let passed = 0
+async function test(label, body) {
+  try {
+    await body()
+    passed += 1
+    console.log(`ok   ${label}`)
+  } catch (error) {
+    console.error(`FAIL ${label}`)
+    console.error(error)
+    process.exitCode = 1
+  }
+}
+
+/** Minimal node factory for pure-function tests. */
+function node(id, overrides = {}) {
+  return normalizeNode({
+    id,
+    kind: 'episode',
+    scope: 'session',
+    sessionId: 's1',
+    body: `body of ${id}`,
+    title: `title ${id}`,
+    abstract: `abstract ${id}`,
+    tags: ['alpha', 'beta'],
+    createdAt: 1000,
+    ...overrides,
+  }, id)
+}
+
+await test('bucket helpers clamp and map legacy values', () => {
+  assert.equal(bucketOf(9), 3)
+  assert.equal(bucketOf(-2), 0)
+  assert.equal(bucketOf(2.4), 2)
+  assert.equal(bucketFromLegacy(0.9), 3)
+  assert.equal(bucketFromLegacy(0.5), 2)
+  assert.equal(bucketFromLegacy(0), 0)
+  assert.deepEqual([0, 1, 2, 3].map(desireToHops), [1, 2, 4, 8])
+  assert.equal(clampUnit(0.5, 1), 0.5)
+})
+
+await test('mechanical floor rises with recency, references, and re-injections', () => {
+  const all = [
+    { id: 'a', kind: 'episode', links: { child: 'n' }, createdAt: 0, lastAccessedAt: 0 },
+    { id: 'n', kind: 'fact', links: {}, createdAt: 0, lastAccessedAt: Date.now(), injectCount: 3 },
+  ]
+  const floor = mechanicalFloor(all[1], all, Date.now())
+  assert.ok(floor >= 3)
+  assert.equal(effectiveImportance({ ...all[1], importance: 1 }, all, Date.now()), 3)
+})
+
+await test('normalizeNode drops malformed and normalizes importance and links', () => {
+  assert.equal(normalizeNode({ text: 'x' }, 'k'), undefined)
+  const n = normalizeNode({ body: ' hi ', importance: 9, injectCount: 2, links: { next: 'n2', child: ['a', 'a'] } }, 'n1')
+  assert.equal(n.id, 'n1')
+  assert.equal(n.importance, 3)
+  assert.equal(n.injectCount, 2)
+  assert.equal(n.body, 'hi')
+  assert.deepEqual(n.links.child, ['a'])
+  assert.deepEqual(linkTargets(n).sort(), ['a', 'n2'])
+})
+
+await test('tokenizer and metadata derivation are local and deterministic', () => {
+  const tags = tokenizeTags('deploy deploy the server config', 4, 3)
+  assert.ok(tags.includes('deploy'))
+  assert.equal(tags.includes('the'), false)
+  const meta = deriveMetadata('- first bullet\n- second bullet about deploy')
+  assert.equal(meta.title, 'first bullet')
+  assert.match(meta.abstract, /second bullet/)
+})
+
+await test('addLink is idempotent and formatNodeId pads', () => {
+  const n = node('n00001')
+  assert.equal(addLink(n, 'related', 'n00002'), true)
+  assert.equal(addLink(n, 'related', 'n00002'), false)
+  assert.equal(formatNodeId('n', 7), 'n00007')
+})
+
+await test('index ranks by importance bucket then pinned then permanent', () => {
+  const nodes = [
+    node('n00001', { createdAt: 5000, importance: 1 }),
+    node('m00001', { scope: 'permanent', createdAt: 1, importance: 2 }),
+    node('n00002', { pinned: true, createdAt: 0, importance: 3 }),
+  ]
+  // now far beyond the recency window so the floor does not lift these nodes
+  const built = buildIndex({ sessionId: 'session-abc', nodes, maxTokens: 2000, maxNodes: 10, now: 10_000_000_000 })
+  assert.equal(built.ids[0], 'n00002')
+  assert.equal(built.ids[1], 'm00001')
+  assert.match(built.text, /value=3/)
+  assert.match(built.text, /value=1/)
+  assert.match(built.text, /Tiered memory index/)
+  const message = buildIndexMessage({ sessionId: 's', payload: built, nonce: 2 })
+  assert.equal(message.source.form, 'snapshot')
+  assert.match(message.id, /-2$/)
+})
+
+await test('index truncates with a more-nodes hint', () => {
+  const nodes = Array.from({ length: 30 }, (_, i) => node(`n${String(i).padStart(5, '0')}`))
+  const built = buildIndex({ sessionId: 's', nodes, maxTokens: 300, maxNodes: 5 })
+  assert.ok(built.ids.length <= 5)
+  assert.match(built.text, /more nodes/)
+})
+
+await test('contentHash ignores line order but tracks real content changes', () => {
+  // Identical ranking keys (same value, pinned, scope, and timestamp) leave the
+  // comparator returning 0, so the emitted permutation follows array order.
+  // That is the situation that used to change the dedup identity and re-send
+  // the whole index even though no information had changed.
+  const a = node('n00001', { createdAt: 1000, lastAccessedAt: 0 })
+  const b = node('n00002', { createdAt: 1000, lastAccessedAt: 0 })
+  const forward = buildIndex({ sessionId: 's', nodes: [a, b], maxTokens: 600 })
+  const backward = buildIndex({ sessionId: 's', nodes: [b, a], maxTokens: 600 })
+  // The rendered text differs in order...
+  assert.notEqual(forward.text, backward.text)
+  // ...but the information is identical, so the injection identity must match.
+  assert.equal(forward.contentHash, backward.contentHash)
+  // A genuine content change must still produce a new identity. `indexLine`
+  // renders `title` in preference to `abstract`, so edit the rendered field.
+  const edited = buildIndex({
+    sessionId: 's', nodes: [a, node('n00002', { createdAt: 1000, title: 'a different title' })], maxTokens: 600,
+  })
+  assert.notEqual(forward.contentHash, edited.contentHash)
+  // A node that fits in the window is new information and must change it.
+  const grown = buildIndex({ sessionId: 's', nodes: [a, b, node('n00003', { createdAt: 1000 })], maxTokens: 600 })
+  assert.notEqual(forward.contentHash, grown.contentHash)
+})
+
+await test('renderRecall shows value first and handles source absence', () => {
+  const n = node('n00001', { importance: 3, links: { next: 'n00002' } })
+  assert.match(renderRecall({ node: n, value: 3, depth: 'value' }), /value=3/)
+  assert.match(renderRecall({ node: n, value: 3, depth: 'body' }), /body of n00001/)
+  assert.match(renderRecall({ node: n, depth: 'source' }), /source unavailable/)
+  assert.match(renderRecall({ node: undefined }), /unknown node/)
+  const withSource = node('n00002', { source: { sessionId: 's', fromSeq: 2, toSeq: 4 } })
+  const raw = renderRecall({ node: withSource, depth: 'source', readSource: () => 'User: hi' })
+  assert.match(raw, /User: hi/)
+})
+
+await test('searchNodes ranks metadata matches and carries importance', () => {
+  const nodes = [node('n00001', { tags: ['deploy'] }), node('n00002', { title: 'unrelated' })]
+  const hits = searchNodes({ nodes, query: 'deploy', limit: 5 })
+  assert.equal(hits[0].id, 'n00001')
+  assert.equal(typeof hits[0].importance, 'number')
+  assert.equal(searchNodes({ nodes, query: 'zzzz' }).length, 0)
+})
+
+await test('decideTrace uses the desire hop table and bucket give-up', () => {
+  const settings = { trivialFloor: 1, trivialGiveupHops: 5 }
+  // desire 3 → 8 hops
+  assert.equal(decideTrace({ desire: 3, nodeImportance: 3, predictedValue: 3, steps: 1, settings }).stop, false)
+  // low-value node late in a desire-2 trace (4 hops, half = 2)
+  assert.match(decideTrace({ desire: 2, nodeImportance: 0, predictedValue: 2, steps: 3, settings }).reason, /low-value/)
+  // high desire but trivial predicted target after many hops → give up
+  assert.match(decideTrace({ desire: 3, nodeImportance: 0, predictedValue: 0, steps: 6, settings }).reason, /trivial/)
+  // hard hop cap: desire 1 → 2 hops
+  assert.match(decideTrace({ desire: 1, nodeImportance: 3, predictedValue: 3, steps: 2, settings }).reason, /hop budget 2/)
+  assert.match(decideTrace({ desire: 0, nodeImportance: 3, predictedValue: 3, steps: 1, settings }).reason, /hop budget 1/)
+})
+
+await test('chooseMode selects full only when both buckets are 3', () => {
+  const settings = { fullScanPredictedMin: 3, fullScanDesireMin: 3 }
+  assert.equal(chooseMode({ desire: 3, predictedValue: 3, settings }), 'full')
+  assert.equal(chooseMode({ desire: 3, predictedValue: 2, settings }), 'chain')
+  assert.equal(chooseMode({ mode: 'full', desire: 0, predictedValue: 0, settings }), 'full')
+  assert.equal(decayDesire(2), 2)
+})
+
+await test('maintenance detects orphans, dangling links, protected orphans, and prune candidates', () => {
+  const now = 10_000_000
+  const nodes = [
+    node('n00001', { createdAt: 0, pinned: true }),
+    node('n00002', { createdAt: 0, links: { next: 'missing' } }),
+    node('n00003', { createdAt: 0, importance: 3, missCount: 5 }),
+    node('n00004', { createdAt: 0, importance: 0, missCount: 5 }),
+  ]
+  const reachable = reachableFromRoots(nodes)
+  assert.equal(reachable.has('n00001'), true)
+  const report = analyze({
+    nodes, now, orphanMinAgeMs: 100, orphanImportanceThreshold: 2,
+    pruneCandidateMissThreshold: 3, pruneCandidateImportanceMax: 0, reportLimit: 50,
+  })
+  assert.ok(report.counts.dangling >= 1)
+  assert.ok(report.protectedOrphans.includes('n00003'))
+  assert.ok(report.pruneCandidates.includes('n00004') || report.orphans.includes('n00004'))
+  assert.match(renderMaintenanceReport(report), /no model call/)
+})
+
+await test('step batching splits a turn using existing log fields', () => {
+  const events = [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'step/start', data: { turn: 1, step: 1 } },
+    { type: 'user/message', data: { content: [{ type: 'text', text: 'hello' }] } },
+    { type: 'step/end', data: { turn: 1, step: 1 } },
+    { type: 'step/start', data: { turn: 1, step: 2 } },
+    { type: 'tool/call', data: { name: 'grep', callId: 'c1' } },
+    { type: 'tool/call', data: { name: 'grep', callId: 'c2' } },
+    { type: 'tool/call', data: { name: 'grep', callId: 'c3' } },
+    { type: 'tool/call', data: { name: 'grep', callId: 'c4' } },
+    { type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'x'.repeat(500) }] } } },
+    { type: 'step/end', data: { turn: 1, step: 2 } },
+  ]
+  const session = { id: 's1', seq: events.length, eventAt: i => events[i] }
+  const settings = { batchMaxPerTurn: 8, batchMinChars: 400 }
+  const windows = planBatches(session, 1, settings)
+  assert.equal(windows.length, 2)
+  assert(windows.every(window => window.reason === 'step'))
+  const windowText = readWindow(session, windows[0].fromSeq, windows[0].toSeq, { maxChars: 1000 })
+  assert.match(windowText.text, /hello/)
+})
+
+await test('step batching groups N consecutive steps per node', () => {
+  // Six steps, each distinguishable by its first user message.
+  const events = [{ type: 'turn/start', data: { turn: 1 } }]
+  for (let i = 1; i <= 6; i += 1) {
+    events.push({ type: 'step/start', data: { turn: 1, step: i } })
+    events.push({ type: 'user/message', data: { content: [{ type: 'text', text: `step${i}` }] } })
+    events.push({ type: 'step/end', data: { turn: 1, step: i } })
+  }
+  const session = { id: 's1', seq: events.length, eventAt: i => events[i] }
+  const base = { batchMaxPerTurn: 8, batchMinChars: 0 }
+
+  // Default (1) keeps one node per step — unchanged behaviour.
+  const perStep = planBatches(session, 1, { ...base, batchStrategy: 'step' })
+  assert.equal(perStep.length, 6)
+  assert(perStep.every(window => window.reason === 'step'))
+
+  // N=2 groups into three windows covering all steps in order.
+  const perTwo = planBatches(session, 1, { ...base, batchStrategy: 'step', batchStepsPerNode: 2 })
+  assert.equal(perTwo.length, 3)
+  assert(perTwo.every(window => window.reason === 'step-group'))
+  // Windows are contiguous and cover the whole turn: no step is dropped.
+  assert.equal(perTwo[0].fromSeq, perStep[0].fromSeq)
+  assert.equal(perTwo[2].toSeq, perStep[5].toSeq)
+  for (let i = 1; i < perTwo.length; i += 1) {
+    assert.equal(perTwo[i - 1].toSeq + 1, perTwo[i].fromSeq, 'grouped windows are contiguous')
+  }
+
+  // N larger than the step count yields a single window.
+  const perTen = planBatches(session, 1, { ...base, batchStrategy: 'step', batchStepsPerNode: 10 })
+  assert.equal(perTen.length, 1)
+
+  // Invalid values fall back to one node per step.
+  for (const bad of [0, -1, undefined, 'x']) {
+    const fallback = planBatches(session, 1, { ...base, batchStrategy: 'step', batchStepsPerNode: bad })
+    assert.equal(fallback.length, 6, `batchStepsPerNode=${String(bad)} should fall back to 1`)
+  }
+
+  // The grouping is bounded by batchMaxPerTurn like every other strategy.
+  const capped = planBatches(session, 1, {
+    ...base, batchStrategy: 'step', batchStepsPerNode: 1, batchMaxPerTurn: 2,
+  })
+  assert.equal(capped.length, 2)
+  assert.equal(capped[1].toSeq, perStep[5].toSeq, 'last kept window absorbs the tail')
+})
+
+await test('planStepWindow returns only sealed groups matching planBatches boundaries', () => {
+  const events = [{ type: 'turn/start', data: { turn: 1 } }]
+  for (let i = 1; i <= 6; i += 1) {
+    events.push({ type: 'step/start', data: { turn: 1, step: i } })
+    events.push({ type: 'user/message', data: { content: [{ type: 'text', text: `step${i}` }] } })
+    events.push({ type: 'step/end', data: { turn: 1, step: i } })
+  }
+  const session = { id: 's1', seq: events.length, eventAt: i => events[i] }
+  const base = { batchStrategy: 'step', batchMaxPerTurn: 8, batchStepsPerNode: 2 }
+
+  // Every authoritative window is produced exactly when its last step closes.
+  const authoritative = planBatches(session, 1, base)
+  authoritative.forEach((window, index) => {
+    const endStep = (index + 1) * 2
+    const sealed = planStepWindow(session, 1, endStep, base)
+    assert.deepEqual(sealed, window, `group ending at step ${endStep} matches the flush window`)
+  })
+
+  // A non-group boundary (odd step with N=2) never produces a window.
+  assert.equal(planStepWindow(session, 1, 1, base), undefined)
+  assert.equal(planStepWindow(session, 1, 3, base), undefined)
+})
+
+await test('a cap-merged tail never mints a new overlapping window every step', () => {
+  // Regression: the tail window used to be produced by overwriting the last
+  // kept window's `toSeq`, which left the tail's `fromSeq` pinned while its
+  // `toSeq` grew on every step. Mid-turn distillation re-derives windows after
+  // each `step/end`, so each step minted a new (fromSeq, toSeq) pair that passed
+  // the persistent dedup and re-distilled a growing prefix of the same turn. A
+  // 143-step turn produced 47 overlapping nodes (41 sharing one `fromSeq`).
+  const totalSteps = 40
+  const events = [{ type: 'turn/start', data: { turn: 1 } }]
+  for (let i = 1; i <= totalSteps; i += 1) {
+    events.push({ type: 'step/start', data: { turn: 1, step: i } })
+    events.push({ type: 'user/message', data: { content: [{ type: 'text', text: `step${i}` }] } })
+    events.push({ type: 'step/end', data: { turn: 1, step: i } })
+  }
+  const base = { batchStrategy: 'step', batchStepsPerNode: 3, batchMaxPerTurn: 8 }
+  const scheduled = []
+  // Replay the live log growing one committed step at a time, exactly as
+  // `session/event` on `step/end` observes it.
+  for (let closed = 1; closed <= totalSteps; closed += 1) {
+    const visible = events.slice(0, 1 + closed * 3)
+    const session = { id: 's1', seq: visible.length, eventAt: i => visible[i] }
+    const window = planStepWindow(session, 1, closed, base)
+    if (window !== undefined) scheduled.push(window)
+  }
+  const fromSeqs = scheduled.map(window => window.fromSeq)
+  assert.equal(
+    new Set(fromSeqs).size,
+    fromSeqs.length,
+    `every mid-turn window must start at a distinct seq, saw ${JSON.stringify(fromSeqs)}`,
+  )
+  // The unsealed tail is never scheduled mid-turn; only sealed groups are.
+  assert.ok(scheduled.every(window => window.reason !== 'tail'), 'tail is left to the turn-end flush')
+  assert.ok(scheduled.length > 0, 'sealed groups are still distilled mid-turn')
+  // Windows must not overlap: no window may start inside another.
+  for (let i = 1; i < scheduled.length; i += 1) {
+    assert.ok(
+      scheduled[i].fromSeq > scheduled[i - 1].toSeq,
+      `window ${i} (${scheduled[i].fromSeq}-${scheduled[i].toSeq}) overlaps the previous one`,
+    )
+  }
+  // The final flush still covers the whole turn exactly once, tail included.
+  const finalVisible = events.slice(0, 1 + totalSteps * 3)
+  const finalSession = { id: 's1', seq: finalVisible.length, eventAt: i => finalVisible[i] }
+  const flush = planBatches(finalSession, 1, base)
+  assert.equal(flush.length, 8, 'the cap bounds the turn-end flush')
+  assert.equal(flush[flush.length - 1].reason, 'tail')
+  assert.equal(flush[flush.length - 1].toSeq, finalVisible.length - 1, 'the tail reaches the turn end')
+  for (let i = 1; i < flush.length; i += 1) {
+    assert.ok(flush[i].fromSeq > flush[i - 1].toSeq, 'flush windows do not overlap either')
+  }
+})
+
+await test('planStepWindow never reads an open step', () => {
+  const events = [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'step/start', data: { turn: 1, step: 1 } },
+    { type: 'user/message', data: { content: [{ type: 'text', text: 'one' }] } },
+    { type: 'step/end', data: { turn: 1, step: 1 } },
+    { type: 'step/start', data: { turn: 1, step: 2 } },
+    { type: 'user/message', data: { content: [{ type: 'text', text: 'two-open' }] } },
+  ]
+  const session = { id: 's1', seq: events.length, eventAt: i => events[i] }
+  const base = { batchStrategy: 'step', batchStepsPerNode: 1, batchMaxPerTurn: 8 }
+  // Step 2 has no `step/end`, so no window may be derived from it even though
+  // `planBatches` would otherwise close it at the session tail.
+  assert.equal(planStepWindow(session, 1, 2, base), undefined)
+  const sealed = planStepWindow(session, 1, 1, base)
+  assert.ok(sealed !== undefined)
+})
+
+await test('tiered config defaults are safe with the gate on and no flat mode', () => {
+  const c = validateConfig({})
+  assert.equal(c.memoryMode, undefined, 'memoryMode was removed; tiered is the only injection path')
+  assert.equal(c.tieringEnabled, true, 'the deterministic gate is on by default')
+  // `compactUseEngineSignal` was removed: `softCompaction` already gates the
+  // same patch, so a second flag could only mislead.
+  assert.equal(c.compactUseEngineSignal, undefined)
+  assert.equal(c.softCompaction, false)
+  assert.equal(c.compactFallbackToModel, true)
+  assert.equal(c.trivialFloor, 1)
+  assert.equal(c.orphanImportanceThreshold, 2)
+  assert.equal(c.fullScanDesireMin, 3)
+  assert.equal(c.floorRecencyWindowMs, 86400000)
+  assert.throws(() => validateConfig({ batchStrategy: 'wrong' }), /batchStrategy/)
+  const custom = validateConfig({ trivialFloor: 2, orphanImportanceThreshold: 3 })
+  assert.equal(custom.trivialFloor, 2)
+  assert.equal(custom.orphanImportanceThreshold, 3)
+  // fractional legacy value is rejected and falls back to the bucket default
+  assert.equal(validateConfig({ orphanImportanceThreshold: 0.7 }).orphanImportanceThreshold, 2)
+})
+
+await test('empty index text is bounded and supersedes earlier snapshots', () => {
+  assert.match(renderEmptyIndexText('s'), /No memory nodes/)
+  assert.match(renderEmptyIndexText('s'), /no longer describe/)
+})
+
+await test('repeated reminder display does not charge an injection bump', () => {
+  // The first injection always bumps; an identical index with a changed reminder
+  // header (which contains the step number) must not reheat the same nodes.
+  assert.equal(shouldBumpInjection({ bumpKey: 'abc', previous: undefined }), true)
+  assert.equal(shouldBumpInjection({ bumpKey: 'abc', previous: { hash: 'step6', bumpKey: 'abc' } }), false)
+  assert.equal(shouldBumpInjection({ bumpKey: 'abc', previous: { hash: 'step12', bumpKey: 'abc' } }), false)
+  assert.equal(shouldBumpInjection({ bumpKey: 'xyz', previous: { hash: 'step6', bumpKey: 'abc' } }), true)
+  // A previous snapshot from before this field existed must bump once.
+  assert.equal(shouldBumpInjection({ bumpKey: 'abc', previous: { hash: 'old' } }), true)
+})
+
+await test('a reminder notice is a separate stream that cannot change the index identity', () => {
+  // Regression: a periodic reminder used to be folded into the index message,
+  // so its changing "step N" header re-sent the whole index every few steps.
+  // The index id now depends only on its own stable hash; the reminder is its
+  // own notice-form message with a distinct id.
+  const index1 = buildIndexMessage({
+    sessionId: 's1',
+    payload: { text: 'index', hash: 'idx-abc', ids: ['n00001'] },
+    nonce: 1,
+  })
+  const index2 = buildIndexMessage({
+    sessionId: 's1',
+    payload: { text: 'index', hash: 'idx-abc', ids: ['n00001'] },
+    nonce: 2,
+  })
+  const reminder = buildReminderMessage({
+    sessionId: 's1',
+    text: 'Reminder — step 30, short tier:\n[n00001] value=3 episode note',
+    ids: ['n00001'],
+    nonce: 1,
+  })
+  // Both share the producer kind (self-ingestion filtering), but the forms
+  // differ so snapshot supersession cannot evict the notice or vice versa.
+  assert.equal(index1.source.kind, 'lazy-memory')
+  assert.equal(reminder.source.kind, 'lazy-memory')
+  assert.equal(index1.source.form, 'snapshot')
+  assert.equal(reminder.source.form, 'notice')
+  assert.match(reminder.id, /-reminder-/)
+  assert.doesNotMatch(index1.id, /reminder/)
+  // Re-emitting an unchanged index keeps the same stable id stem; only the
+  // nonce ordinal differs, so a consumer can still tell the two apart.
+  assert.equal(index1.id.split('-').slice(0, -1).join('-'), index2.id.split('-').slice(0, -1).join('-'))
+})
+
+await test('index is emitted once across reminder cycles; repeated display never bumps', () => {
+  // Exact failure sequence from the live session: the index is stable while a
+  // reminder fires every 6 steps. The old code folded the step-stamped header
+  // into the index id, so steps 30, 36, 42, ... re-sent the whole index.
+  const ids = ['n00017', 'n00129', 'n00128', 'n00127']
+  let state
+  const step = (indexHash, textHash, reminderIds) => {
+    // A reminder changes only its own node set; the index hash stays put.
+    const d = indexDecision({
+      contentHash: indexHash,
+      textHash,
+      ids,
+      emptyHash: 'empty',
+      injectOnChangeOnly: true,
+      previous: state,
+    })
+    state = { ...state, hash: d.hash, bumpKey: textHash, count: d.count }
+    return d
+  }
+  // First step: index emitted, bump charged.
+  const first = step('idx-stable', 'text-order-1', [])
+  assert.equal(first.emit, true)
+  assert.equal(first.bump, true)
+  // Reminder steps: same index hash; repeated display is suppressed, no bump,
+  // and no index message even though a reminder notice would be emitted.
+  for (const reminder of [['n00091'], ['n00089', 'n00090'], ['n00088'], []]) {
+    const d = step('idx-stable', 'text-order-1', reminder)
+    assert.equal(d.emit, false, 'a reminder must not re-send the index')
+    assert.equal(d.bump, false, 'a reminder must not reheat the nodes')
+  }
+  // A genuine index change still emits and bumps once.
+  const changed = step('idx-changed', 'text-order-2', [])
+  assert.equal(changed.emit, true)
+  assert.equal(changed.bump, true)
+  // Changing back to the old index emits again (content differs from current).
+  const back = step('idx-stable', 'text-order-1', [])
+  assert.equal(back.emit, true)
+  assert.equal(back.bump, true)
+})
+
+await test('injection fingerprint ignores reminder step number but tracks reminder identity', () => {
+  // Kept as a pure helper contract: same index hash + same reminder ids => same
+  // fingerprint regardless of step number; a real change alters it.
+  const base = injectionFingerprint({ indexHash: 'idx-abc', reminderIds: ['n00001', 'n00002'] })
+  const same = injectionFingerprint({ indexHash: 'idx-abc', reminderIds: ['n00001', 'n00002'] })
+  assert.equal(base, same)
+  assert.notEqual(base, injectionFingerprint({ indexHash: 'idx-xyz', reminderIds: ['n00001', 'n00002'] }))
+  assert.notEqual(base, injectionFingerprint({ indexHash: 'idx-abc', reminderIds: ['n00003'] }))
+  assert.notEqual(base, injectionFingerprint({ indexHash: 'idx-abc' }))
+})
+
+console.log(`\n${passed} tiered checks passed`)

@@ -1,0 +1,226 @@
+/**
+ * Read-only Memory view state checks: pure JSON snapshot, no host/browser.
+ * Run with: node test/ui-state.mjs
+ */
+
+import assert from 'node:assert/strict'
+import { buildUIState } from '../lib/ui-state.js'
+import { registerUIRoutes } from '../lib/ui-routes.js'
+
+let passed = 0
+function test(label, body) {
+  try {
+    body()
+    passed += 1
+    console.log(`ok   ${label}`)
+  } catch (error) {
+    console.error(`FAIL ${label}\n${error instanceof Error ? error.stack : error}`)
+    process.exitCode = 1
+  }
+}
+
+const NOW = 1_700_000_000_000
+const nodes = [
+  {
+    id: 'n00001', kind: 'episode', tier: 'short', importance: 2,
+    body: 'We decided the home store is always SQLite.',
+    abstract: 'SQLite home store', title: 'decision', tags: ['sqlite', 'store'],
+    scope: 'session', sessionId: 's1', spaceId: 'session:s1',
+    createdAt: NOW - 2000, pinned: true, accessCount: 3,
+  },
+  {
+    id: 'n00002', kind: 'fact', tier: 'long', importance: 3,
+    body: 'The user prefers rule-based distillation over LLM calls.',
+    abstract: 'rule-based default', tags: ['rules'],
+    scope: 'permanent', sessionId: 's1', spaceId: '', createdAt: NOW - 9_000_000,
+  },
+  {
+    id: 'n00003', kind: 'episode', tier: 'archived', importance: 0,
+    body: 'An old note that was demoted to archived.',
+    abstract: 'old note', tags: [], scope: 'session',
+    sessionId: 's1', spaceId: 'session:s1', createdAt: NOW - 90_000_000,
+  },
+]
+
+function build(overrides = {}) {
+  return buildUIState({
+    sessionId: 's1',
+    cwd: '/work',
+    nodes,
+    blocks: [{ id: 'b1', sessionId: 's1', turn: 2, text: 'distilled block', createdAt: NOW - 1000 }],
+    config: { distillMode: 'rules', indexMaxNodes: 40, injectIndexMaxTokens: 600 },
+    gateState: {
+      focus: new Set(['n00001']),
+      guard: { step: 4, windowSteps: 8, windows: { recalls: [{ step: 4, value: 1 }] } },
+    },
+    now: NOW,
+    ...overrides,
+  })
+}
+
+test('snapshot is JSON-safe and marks ok', () => {
+  const state = build()
+  assert.equal(state.ok, true)
+  assert.doesNotThrow(() => JSON.stringify(state))
+  assert.equal(state.session.shortId.length > 0, true)
+  assert.equal(state.session.cwd, '/work')
+})
+
+test('tier counters and totals reflect the visible nodes', () => {
+  const state = build()
+  assert.deepEqual(state.tiers, { short: 1, long: 1, archived: 1 })
+  assert.equal(state.totals.nodes, 3)
+  assert.equal(state.totals.blocks, 1)
+  assert.equal(state.totals.pinned, 1)
+})
+
+test('index line, budgets and settings are reported', () => {
+  const state = build()
+  assert.equal(state.settings.distillMode, 'rules')
+  assert.equal(state.index.lines > 0, true)
+  assert.match(state.index.text, /Tiered memory index/)
+  assert.equal(state.budgets.focusIds, 1)
+  assert.equal(state.budgets.recallsThisWindow, 1)
+  assert.equal(state.budgets.step, 4)
+})
+
+test('node rows carry display fields, index membership and previews', () => {
+  const state = build()
+  const first = state.nodes.find(n => n.id === 'n00001')
+  assert.equal(first.tier, 'short')
+  assert.equal(first.value, 2)
+  assert.equal(first.pinned, true)
+  assert.equal(first.inIndex, true)
+  assert.deepEqual(first.tags, ['sqlite', 'store'])
+  assert.equal(first.ageMs, 2000)
+  assert.match(first.body, /SQLite/)
+})
+
+test('long bodies are truncated for display but flagged', () => {
+  const long = { ...nodes[0], id: 'n00004', body: 'x'.repeat(2000) }
+  const state = build({ nodes: [...nodes, long] })
+  const row = state.nodes.find(n => n.id === 'n00004')
+  assert.equal(row.body.length, 1200)
+  assert.equal(row.bodyTruncated, true)
+})
+
+test('empty input produces a stable empty dashboard', () => {
+  const state = build({ nodes: [], blocks: [], gateState: {} })
+  assert.deepEqual(state.tiers, { short: 0, long: 0, archived: 0 })
+  assert.equal(state.nodes.length, 0)
+  assert.equal(state.index.lines, 0)
+  assert.equal(state.budgets.focusIds, 0)
+})
+
+test('the route is registered on an exact path and disposes cleanly', () => {
+  let route
+  const ctx = {
+    webServer: { register(value) { route = value; return () => { route = undefined } } },
+    get() { return undefined },
+    sessions: { list() { return [] } },
+  }
+  const dispose = registerUIRoutes(ctx, {
+    config: () => ({}), storeFor: async () => ({}),
+    gateState: () => ({}), directoryOf: () => '/work',
+  })
+  assert.equal(route.kind, 'exact')
+  assert.equal(route.path, '/lazymemory/state')
+  dispose()
+  assert.equal(route, undefined)
+})
+
+/** Minimal mock response capturing status, headers and body. */
+function mockRes() {
+  return {
+    status: null, headers: null, body: null,
+    writeHead(status, headers) { this.status = status; this.headers = headers },
+    end(body) { this.body = body },
+  }
+}
+
+/** Build a route with two live sessions pointing at two distinct stores. */
+function routeFixture() {
+  let route
+  const sessionA = { id: 's1', header: { cwd: '/work/a' } }
+  const sessionB = { id: 's2', header: { cwd: '/work/b' } }
+  const storeA = {
+    listNodes: () => [{ id: 'nA', body: 'alpha memory', tier: 'short', importance: 1, spaceId: 'session:s1', sessionId: 's1' }],
+    listBlocks: () => [],
+  }
+  const storeB = {
+    listNodes: () => [{ id: 'nB', body: 'beta memory', tier: 'short', importance: 1, spaceId: 'session:s2', sessionId: 's2' }],
+    listBlocks: () => [],
+  }
+  const resolved = []
+  const ctx = {
+    webServer: { register(value) { route = value; return () => {} } },
+    // Fail closed unless a request explicitly carries authorization.
+    get() { return { authorizeIndex: () => reqAuthorized } },
+    sessions: { list() { return [sessionA, sessionB] } },
+  }
+  let reqAuthorized = false
+  registerUIRoutes(ctx, {
+    config: () => ({ distillMode: 'rules' }),
+    storeFor: async (session) => { resolved.push(session.id); return session.id === 's1' ? storeA : storeB },
+    gateState: () => ({}),
+    directoryOf: (session) => session.header.cwd,
+  })
+  return { route, setAuthorized: (v) => { reqAuthorized = v }, resolved }
+}
+
+// Handler tests are async; run them sequentially before the summary line.
+const asyncTests = []
+function atest(label, body) {
+  asyncTests.push((async () => {
+    await body()
+    passed += 1
+    console.log(`ok   ${label}`)
+  })().catch((error) => {
+    console.error(`FAIL ${label}\n${error instanceof Error ? error.stack : error}`)
+    process.exitCode = 1
+  }))
+}
+
+atest('handler reads the per-session store, not the home store', async () => {
+  const { route, setAuthorized, resolved } = routeFixture()
+  setAuthorized(true)
+  const res = mockRes()
+  await route.handler({ method: 'GET', url: '/lazymemory/state?sessionId=s2' }, res)
+  assert.equal(res.status, 200)
+  assert.deepEqual(resolved, ['s2'])
+  const body = JSON.parse(res.body)
+  assert.equal(body.nodes.length, 1)
+  assert.equal(body.nodes[0].id, 'nB')
+  assert.doesNotMatch(res.body, /alpha memory/)
+})
+
+atest('handler honors auth, method guard and unknown sessions', async () => {
+  const { route, setAuthorized } = routeFixture()
+  const denied = mockRes()
+  setAuthorized(false)
+  await route.handler({ method: 'GET', url: '/lazymemory/state?sessionId=s1' }, denied)
+  assert.equal(denied.body, null, 'unauthorized request must not be answered')
+
+  setAuthorized(true)
+  const wrongMethod = mockRes()
+  await route.handler({ method: 'POST', url: '/lazymemory/state?sessionId=s1' }, wrongMethod)
+  assert.equal(wrongMethod.status, 405)
+
+  const missing = mockRes()
+  await route.handler({ method: 'GET', url: '/lazymemory/state?sessionId=nope' }, missing)
+  assert.equal(missing.status, 404)
+})
+
+atest('handler sets no-store JSON headers on success', async () => {
+  const { route, setAuthorized } = routeFixture()
+  setAuthorized(true)
+  const res = mockRes()
+  await route.handler({ method: 'GET', url: '/lazymemory/state?sessionId=s1' }, res)
+  assert.equal(res.status, 200)
+  assert.match(res.headers['content-type'], /application\/json/)
+  assert.equal(res.headers['cache-control'], 'no-store')
+})
+
+await Promise.all(asyncTests)
+
+console.log(`\nui-state checks passed (${passed})`)

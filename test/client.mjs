@@ -1,0 +1,237 @@
+/**
+ * Client-half checks without a browser: stub the module loader, React, and the
+ * Client context, then assert that the page registers under the row key and
+ * renders both views the Plugins page asks for.
+ *
+ * Run with `node test/client.mjs`.
+ */
+
+/** Collected declarations from the module loader. */
+const loaded = []
+
+globalThis.window = {
+  __ModuleLoader__: {
+    load({ id, factory }) {
+      loaded.push({ id, factory })
+    },
+  },
+}
+
+/** Optional per-call `useState` values, used to render the loaded memory view. */
+let useStateOverrides = null
+let useStateIndex = 0
+
+/** Minimal React stand-in: elements keep their type and props. */
+const React = {
+  createElement(type, props, ...children) {
+    return { type, props: props ?? {}, children }
+  },
+  Fragment: 'Fragment',
+  useState(initial) {
+    if (useStateOverrides !== null && useStateIndex < useStateOverrides.length) {
+      return [useStateOverrides[useStateIndex++], () => {}]
+    }
+    return [typeof initial === 'function' ? initial() : initial, () => {}]
+  },
+  useEffect() {},
+  useCallback(fn) { return fn },
+}
+
+/** `require` face handed to the factory. */
+const requireShim = (name) => {
+  if (name === 'react') return React
+  throw new Error(`unexpected require(${name})`)
+}
+
+let failures = 0
+/** @param {string} label - check name. @param {() => void} run - assertions. */
+function check(label, run) {
+  try {
+    run()
+    console.log(`ok   ${label}`)
+  } catch (error) {
+    failures += 1
+    console.error(`FAIL ${label}\n     ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/** @param {boolean} value - assertion. @param {string} message - failure text. */
+function assert(value, message) {
+  if (!value) throw new Error(message)
+}
+
+/** Flatten an element tree into its text and props. */
+function flatten(node, out = { text: [], props: [] }) {
+  if (node === null || node === undefined) return out
+  if (Array.isArray(node)) {
+    for (const child of node) flatten(child, out)
+    return out
+  }
+  if (typeof node !== 'object') {
+    out.text.push(String(node))
+    return out
+  }
+  // Function elements are components: render them to inspect their output.
+  if (typeof node.type === 'function') return flatten(node.type(node.props), out)
+  out.props.push(node.props)
+  for (const child of node.children) flatten(child, out)
+  return out
+}
+
+await import('../client.js')
+
+check('the module declares itself under the package name', () => {
+  assert(loaded.length === 1, `expected one loaded module, got ${loaded.length}`)
+  assert(loaded[0].id === 'dsh-lazy-memory', `unexpected module id ${loaded[0].id}`)
+})
+
+const plugin = loaded[0].factory(requireShim)
+
+check('the plugin injects slots, locale, and configForms', () => {
+  assert(JSON.stringify(plugin.inject) === JSON.stringify(['slots', 'locale', 'configForms']), `inject was ${JSON.stringify(plugin.inject)}`)
+})
+
+/** Slot registrations captured from the stub context. */
+const registrations = []
+const ctx = {
+  slots: {
+    inject(name, callback) {
+      assert(['plugins.row.config', 'plugins.bundle.config', 'conversation.view'].includes(name), `injected into ${name}`)
+      return callback()
+    },
+    register(definition, component) {
+      registrations.push({ definition, component })
+      return () => {}
+    },
+  },
+  locale: {
+    getLocale: () => ({ id: 'zh' }),
+    subscribe: () => () => {},
+  },
+  configForms: {
+    whileServed(namespaces, register) { return register(new Set(namespaces)) },
+    get() { return undefined },
+  },
+  effect(callback) {
+    return callback()
+  },
+}
+
+plugin.apply(ctx)
+
+check('it registers the row-config, bundle-config, and memory view', () => {
+  assert(registrations.length === 3, `expected three registrations, got ${registrations.length}`)
+  const keys = registrations.map(r => r.definition.key)
+  assert(keys.includes('dsh-lazy-memory#lazy-memory'), `row key missing in ${keys}`)
+  assert(keys.includes('dsh-lazy-memory'), `bundle key missing in ${keys}`)
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  assert(view !== undefined, 'conversation.view registration missing')
+  assert(view.definition.id === 'memory', `view id was ${view.definition.id}`)
+  assert(view.definition.order === 45, `view order was ${view.definition.order}`)
+  assert(view.definition.inject('session-1').sessionId === 'session-1', 'sessionId was not injected')
+})
+
+const component = registrations.find(r => r.definition.key === 'dsh-lazy-memory#lazy-memory').component
+const readyState = {
+  status: 'ready',
+  value: { distillOnTurnEnd: true, injectMaxTokens: 800, memoryMaxTokens: 400, maxActiveBlocks: 8, minTurnChars: 400 },
+  base: {},
+  user: {},
+  revision: 3,
+  writable: true,
+}
+
+check('the summary view renders the effective settings in Chinese', () => {
+  const tree = flatten(component({ view: 'summary', form: { state: readyState } }))
+  const text = tree.text.join(' ')
+  assert(text.includes('块 ≤800t'), `summary text was ${text}`)
+  assert(text.includes('跟随会话路由'), `summary did not name the session route: ${text}`)
+})
+
+check('the page view renders every field and a save control', () => {
+  const tree = flatten(component({
+    view: 'page',
+    form: { state: readyState, mutate: async () => true },
+  }))
+  const text = tree.text.join(' ')
+  for (const label of ['蒸馏', '上下文注入', '蒸馏路由', '记忆块 token 预算', '永久记忆 token 预算', '保存']) {
+    assert(text.includes(label), `page was missing "${label}"`)
+  }
+  const aria = tree.props.filter((props) => typeof props['aria-label'] === 'string').map((props) => props['aria-label'])
+  // One control per FIELDS row plus the save control. Dropping a row (or
+  // rendering it without an aria-label) lowers this number.
+  assert(aria.length === 55, `expected 55 labelled controls, got ${aria.length}`)
+  assert(new Set(aria).size === aria.length, 'every control has a distinct label')
+  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '免模型摘要的最少节点数', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '每步召回/追溯次数', '提醒周期（步）']) {
+    assert(text.includes(label), `page was missing tiered label "${label}"`)
+  }
+})
+
+check('the memory view renders a loading state without throwing', () => {
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const tree = flatten(view.component({ sessionId: 's1' }))
+  const text = tree.text.join(' ')
+  assert(text.includes('惰性记忆'), `memory view text was ${text}`)
+  assert(text.includes('正在加载记忆'), `memory view showed no loading notice: ${text}`)
+})
+
+check('the memory view renders loaded state across all cards', () => {
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const state = {
+    ok: true,
+    session: { id: 's1', shortId: 's1', cwd: null },
+    settings: { distillMode: 'rules', indexMaxNodes: 40, indexMaxTokens: 600 },
+    totals: { nodes: 1, blocks: 1, pinned: 1, tokens: 10 },
+    tiers: { short: 1, long: 0, archived: 0 },
+    tierTokens: { short: 10, long: 0, archived: 0 },
+    index: { lines: 1, tokens: 10, hidden: 0, text: 'Tiered memory index for session s1' },
+    budgets: { focusIds: 1, recallsThisWindow: 0, maxRecallsPerStep: 2, step: 1 },
+    nodes: [{
+      id: 'n00001', tier: 'short', value: 2, importance: 2, pinned: true,
+      abstract: 'decision body', title: '', tags: ['sqlite'], body: 'We chose SQLite',
+      ageMs: 1000, source: { fromSeq: 1, toSeq: 3, sessionId: 's1' },
+      bodyTruncated: false, inIndex: true, kind: 'episode', scope: 'session',
+    }],
+    blocks: [],
+  }
+  // useState call order in MemoryView: locale bump, state, error, busy, selectedId.
+  useStateOverrides = [0, state, null, false, 'n00001']
+  useStateIndex = 0
+  try {
+    const tree = flatten(view.component({ sessionId: 's1' }))
+    const text = tree.text.join(' ')
+    for (const label of ['概览', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite']) {
+      assert(text.includes(label), `loaded memory view was missing "${label}": ${text}`)
+    }
+  } finally {
+    useStateOverrides = null
+    useStateIndex = 0
+  }
+})
+
+check('a missing form still renders the unavailable notice', () => {
+  const tree = flatten(component({ view: 'page' }))
+  assert(tree.text.join(' ').includes('请先启用插件'), 'no unavailable notice')
+})
+
+check('an unavailable snapshot keeps the page inert', () => {
+  const tree = flatten(component({ view: 'page', form: { state: { status: 'unavailable' }, mutate: async () => true } }))
+  assert(tree.text.join(' ').includes('还没有设置表单'), 'no unavailable status text')
+})
+
+check('a read-only deployment shows the notice and disables saving', () => {
+  const tree = flatten(component({
+    view: 'page',
+    form: { state: { ...readyState, writable: false }, mutate: async () => true },
+  }))
+  const text = tree.text.join(' ')
+  assert(text.includes('只读'), 'no read-only notice')
+  const save = tree.props.find((props) => props.disabled === true && props['data-primary'] === true)
+  assert(save !== undefined, 'the save control was not disabled')
+})
+
+if (failures > 0) {
+  console.error(`\n${failures} client check(s) failed`)
+  process.exit(1)
+}
+console.log('\nclient checks passed')

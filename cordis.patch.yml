@@ -1,0 +1,9 @@
+# Bundle patch layer: one Host row. The package's main entry is a plain Cordis
+# plugin importing only local files; its browser half (`dsh.client`) ships the
+# row's settings page, so no dependency rows are needed here.
+- insert:
+    - id: lazy-memory
+      name: dsh-lazy-memory
+      config:
+        enabled: true
+        distillOnTurnEnd: true

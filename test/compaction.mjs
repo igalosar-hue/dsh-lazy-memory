@@ -1,0 +1,392 @@
+/**
+ * Unit tests for soft-compaction helpers. The prototype patch itself needs a
+ * live BasicCompactionEngine and is not installed here; the pure pieces are
+ * exercised directly. Run with: node test/compaction.mjs
+ */
+import assert from 'node:assert/strict'
+import {
+  regionText, buildNodeSummary, nodesAreSubstantial, installCompactionPatch, enginePatched,
+  summaryCanShrink, summaryBudgetChars,
+} from '../lib/compaction-engine.js'
+import { engineConfigFromSettings, previewThresholds, effectiveTokenCap, withTokenCap, COMPACT_TOKEN_FLOOR } from '../lib/compaction-policy.js'
+
+let passed = 0
+async function test(label, body) {
+  try {
+    await body()
+    passed += 1
+    console.log(`ok   ${label}`)
+  } catch (error) {
+    console.error(`FAIL ${label}`)
+    console.error(error)
+    process.exitCode = 1
+  }
+}
+
+await test('regionText extracts message blocks and skips the leading system head', () => {
+  const input = {
+    messages: [
+      { role: 'system', content: [{ type: 'text', text: 'You are a helper.' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Fix the auth bug' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Switched to token auth' }, { type: 'text', text: 'and updated tests' }] },
+      { role: 'assistant', content: [] },
+    ],
+  }
+  const text = regionText(input)
+  assert.match(text, /User: Fix the auth bug/)
+  assert.match(text, /Assistant: Switched to token auth and updated tests/)
+  assert.doesNotMatch(text, /You are a helper/)
+  assert.doesNotMatch(text, /Assistant: $/)
+})
+
+await test('regionText bounds very long regions', () => {
+  const input = {
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(9000) }] }],
+  }
+  const text = regionText(input, 1000)
+  assert.ok(text.length <= 1001)
+  assert.match(text, /truncated/)
+})
+
+await test('regionText tolerates junk input', () => {
+  assert.equal(regionText(null), '')
+  assert.equal(regionText({ messages: null }), '')
+  assert.equal(regionText({ messages: [{ role: 'user' }] }), '')
+})
+
+await test('buildNodeSummary ranks by bucket and renders node ids', () => {
+  const now = Date.now()
+  const nodes = [
+    { id: 'n00001', kind: 'episode', importance: 1, title: 'Low item', body: 'a'.repeat(100), createdAt: now - 9e6 },
+    { id: 'n00002', kind: 'fact', importance: 3, title: 'Critical decision', body: 'b'.repeat(100), createdAt: now - 8e6, tags: ['auth'] },
+  ]
+  const blocks = buildNodeSummary({ sessionId: 'session-123', nodes })
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0].type, 'text')
+  const text = blocks[0].text
+  assert.match(text, /Memory checkpoint/)
+  assert.match(text, /n00002/)
+  assert.ok(text.indexOf('n00002') < text.indexOf('n00001'), 'higher bucket comes first')
+  assert.match(text, /value=3/)
+  assert.match(text, /tags:\[auth\]/)
+  assert.match(text, /memory_recall\(id\)/)
+})
+
+await test('buildNodeSummary marks empty memory and caps length', () => {
+  const empty = buildNodeSummary({ sessionId: 's', nodes: [] })[0].text
+  assert.match(empty, /no durable memory nodes/)
+  const long = buildNodeSummary({
+    sessionId: 's',
+    nodes: Array.from({ length: 20 }, (_, i) => ({
+      id: `n${String(i).padStart(5, '0')}`, kind: 'episode', importance: 0,
+      title: 'x'.repeat(200), body: 'y'.repeat(200), createdAt: 0,
+    })),
+    maxChars: 500,
+  })[0].text
+  assert.ok(long.length <= 500)
+  assert.match(long, /truncated/)
+})
+
+await test('nodesAreSubstantial requires enough nodes and material', () => {
+  const node = (id, chars) => ({ id, kind: 'episode', body: 'b'.repeat(chars), createdAt: 0, state: 'active' })
+  assert.equal(nodesAreSubstantial([]), false)
+  assert.equal(nodesAreSubstantial([node('a', 500)]), false, 'one node is too thin')
+  assert.equal(nodesAreSubstantial([node('a', 100), node('b', 100)]), false, 'too little material')
+  assert.equal(nodesAreSubstantial([node('a', 200), node('b', 200)]), true)
+  assert.equal(nodesAreSubstantial([node('a', 100), node('b', 100), node('c', 100)]), true)
+  assert.equal(nodesAreSubstantial([node('a', 200), { id: 'b', body: '   ' }]), false, 'blank node ignored')
+  assert.equal(nodesAreSubstantial([node('a', 200), { id: 'b', body: 'x', state: 'parked' }]), false, 'parked node ignored')
+})
+
+await test('engineConfigFromSettings mirrors our ratios and clears model overrides', () => {
+  const cfg = engineConfigFromSettings({
+    compactThresholdRatio: 0.55,
+    compactHeadroomTokens: 8192,
+    compactRetainRatio: 0.12,
+    compactRetries: 2,
+    compactOverflowRetries: 0,
+  })
+  assert.equal(cfg.thresholdRatio, 0.55)
+  assert.equal(cfg.headroomTokens, 8192)
+  assert.equal(cfg.retainRatio, 0.12)
+  assert.equal(cfg.compactionRetries, 2)
+  assert.equal(cfg.maxOverflowRetries, 0)
+  assert.deepEqual(cfg.modelPolicies, [])
+  assert.equal(cfg.summarizationProvider, '')
+  assert.equal(cfg.auto, true)
+  // An inherited absolute retention must be cleared, or the engine prefers it.
+  assert.ok('retainTokens' in cfg)
+  assert.equal(cfg.retainTokens, undefined)
+})
+
+await test('engineConfigFromSettings clamps bad values and keeps retain below threshold', () => {
+  const cfg = engineConfigFromSettings({
+    compactThresholdRatio: 0.1,
+    compactRetainRatio: 0.9,
+    compactHeadroomTokens: -5,
+    compactRetries: -3,
+  })
+  assert.ok(cfg.thresholdRatio >= 0.02 && cfg.thresholdRatio <= 0.98)
+  assert.ok(cfg.retainRatio < cfg.thresholdRatio, `retain ${cfg.retainRatio} must be below ${cfg.thresholdRatio}`)
+  assert.equal(cfg.headroomTokens, 0)
+  assert.equal(cfg.compactionRetries, 0)
+})
+
+await test('previewThresholds reproduces the engine trigger math', () => {
+  const settings = { compactThresholdRatio: 0.6, compactHeadroomTokens: 16384, compactRetainRatio: 0.1 }
+  // W=200k, O=8k: messageBudget=192k, pressureBudget=192k-16k=176k,
+  // threshold=min(120k,176k)=120k, retain=floor(192k*0.1)=19.2k
+  const out = previewThresholds({ contextWindow: 200000, reservedOutput: 8000, settings })
+  assert.equal(out.thresholdTokens, 120000)
+  assert.equal(out.retainTokens, 19200)
+})
+
+await test('previewThresholds returns null when the window leaves no budget', () => {
+  const settings = { compactThresholdRatio: 0.6, compactHeadroomTokens: 16384, compactRetainRatio: 0.1 }
+  assert.equal(previewThresholds({ contextWindow: 0, settings }), null)
+  assert.equal(previewThresholds({ contextWindow: 10000, reservedOutput: 9000, settings }), null)
+  // headroom larger than the message budget leaves no pressure budget
+  assert.equal(previewThresholds({ contextWindow: 10000, reservedOutput: 0, settings }), null)
+})
+
+await test('effectiveTokenCap disables at zero and raises small values to the floor', () => {
+  assert.equal(effectiveTokenCap(0), 0)
+  assert.equal(effectiveTokenCap(undefined), 0)
+  assert.equal(effectiveTokenCap(-5), 0)
+  assert.equal(effectiveTokenCap(1000), COMPACT_TOKEN_FLOOR)
+  assert.equal(effectiveTokenCap(4096), COMPACT_TOKEN_FLOOR)
+  assert.equal(effectiveTokenCap(50000), 50000)
+})
+
+await test('withTokenCap picks the smaller of ratio- and token-based thresholds', () => {
+  const settings = { compactThresholdRatio: 0.6, compactThresholdTokens: 30000, compactRetainRatio: 0.1 }
+  const base = engineConfigFromSettings(settings)
+  // cap 30k on a 200k window => 0.15 ratio, smaller than 0.6
+  const capped = withTokenCap(base, settings, 200000)
+  assert.equal(capped.thresholdRatio, 0.15)
+  assert.ok(capped.retainRatio < capped.thresholdRatio)
+  // cap larger than the ratio threshold => unchanged
+  const loose = withTokenCap(base, { ...settings, compactThresholdTokens: 200000 }, 200000)
+  assert.equal(loose.thresholdRatio, base.thresholdRatio)
+  // zero cap => unchanged
+  assert.equal(withTokenCap(base, { ...settings, compactThresholdTokens: 0 }, 200000), base)
+})
+
+await test('previewThresholds honours a smaller absolute token cap', () => {
+  const settings = { compactThresholdRatio: 0.6, compactHeadroomTokens: 16384, compactRetainRatio: 0.1, compactThresholdTokens: 50000 }
+  // W=200k, cap=50k => ratio 0.25 => min(50k, pressure 176k) = 50k
+  const out = previewThresholds({ contextWindow: 200000, reservedOutput: 8000, settings })
+  assert.equal(out.thresholdTokens, 50000)
+})
+
+await test('patch delegates to the shipped methods when enabled() is false', async () => {
+  // Synthetic engine proto with the two methods our patch wraps.
+  class Engine {
+    async summarize() { return { summary: 'original', provider: 'model' } }
+    async compactIfNeeded() { return { original: true } }
+  }
+  const engine = new Engine()
+  let enabled = false
+  let nodeCalls = 0
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return enabled },
+    sessionIdFor() { return 's1' },
+    nodesFor() { nodeCalls += 1; return [] },
+    allowModelFallback() { return true },
+  })
+  assert.equal(handle.installed, true)
+  assert.equal(enginePatched(engine), true)
+  // Disabled: summarize must fall straight through to the shipped method.
+  const off = await engine.summarize({ messages: [] }, {}, undefined)
+  assert.equal(off.summary, 'original')
+  assert.equal(nodeCalls, 0)
+  // Enabled: our host is consulted (nodesFor runs).
+  enabled = true
+  await engine.summarize({ messages: [] }, {}, undefined)
+  assert.ok(nodeCalls >= 1)
+  handle.restore()
+  assert.equal(enginePatched(engine), false)
+})
+
+await test('beforeSummarize is awaited before nodes are read for the checkpoint', async () => {
+  class Engine {
+    async summarize() { return { summary: 'original', provider: 'model' } }
+  }
+  const engine = new Engine()
+  const order = []
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    sessionIdFor() { return 's1' },
+    async beforeSummarize() {
+      order.push('drain:start')
+      await Promise.resolve()
+      order.push('drain:end')
+    },
+    nodesFor() { order.push('nodes'); return [] },
+    allowModelFallback() { return false },
+  })
+  assert.equal(handle.installed, true)
+  await engine.summarize({ messages: [] }, {}, undefined)
+  assert.deepEqual(order, ['drain:start', 'drain:end', 'nodes'], 'drain completes before the checkpoint reads nodes')
+  handle.restore()
+})
+
+await test('thin material with the model allowed falls through to the shipped summarizer', async () => {
+  class Engine {
+    async summarize() { return { summary: 'original', provider: 'model', model: 'm' } }
+  }
+  const engine = new Engine()
+  const modes = []
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    sessionIdFor() { return 's1' },
+    nodesFor() { return [{ id: 'n1', body: 'too thin' }] },
+    allowModelFallback() { return true },
+    onSummary(_agent, mode) { modes.push(mode) },
+  })
+  const out = await engine.summarize({ messages: [] }, {}, undefined)
+  assert.equal(out.summary, 'original')
+  assert.equal(out.provider, 'model')
+  assert.deepEqual(modes, [])
+  handle.restore()
+})
+
+await test('compactFallbackToModel=false keeps compaction model-free even when thin', async () => {
+  class Engine {
+    async summarize() { return { summary: 'original', provider: 'model', model: 'm' } }
+  }
+  const engine = new Engine()
+  const modes = []
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    sessionIdFor() { return 's1' },
+    nodesFor() { return [{ id: 'n1', title: 'thin', body: 'too thin', state: 'active' }] },
+    allowModelFallback() { return false },
+    onSummary(_agent, mode) { modes.push(mode) },
+  })
+  const out = await engine.summarize({ messages: [] }, {}, undefined)
+  // Not the model's summary: a deterministic node checkpoint replaced it.
+  assert.notEqual(out.summary, 'original')
+  assert.equal(out.provider, '')
+  assert.equal(out.model, '')
+  assert.deepEqual(modes, ['nodes-thin'])
+  handle.restore()
+})
+
+await test('substantial nodes bypass the model regardless of the fallback flag', async () => {
+  class Engine {
+    async summarize() { return { summary: 'original', provider: 'model' } }
+  }
+  const engine = new Engine()
+  const nodes = [
+    { id: 'n1', title: 'one', body: 'x'.repeat(200), state: 'active' },
+    { id: 'n2', title: 'two', body: 'y'.repeat(200), state: 'active' },
+  ]
+  for (const allow of [true, false]) {
+    const modes = []
+    const handle = installCompactionPatch({
+      compaction: engine,
+      enabled() { return true },
+      sessionIdFor() { return 's1' },
+      nodesFor() { return nodes },
+      allowModelFallback() { return allow },
+      onSummary(_agent, mode) { modes.push(mode) },
+    })
+    const out = await engine.summarize({ messages: [] }, {}, undefined)
+    assert.equal(out.provider, '')
+    assert.deepEqual(modes, ['nodes'])
+    handle.restore()
+    assert.equal(enginePatched(engine), false)
+  }
+})
+
+await test('the checkpoint carries node bodies, not only their titles', () => {
+  // Regression: the summary rendered `title || abstract || body` sliced to 160,
+  // so the replacement checkpoint was a pointer list. The model then had to
+  // spend a recall round-trip per node to learn anything, which is the exact
+  // cost compaction exists to avoid.
+  const nodes = [
+    {
+      id: 'n00001', kind: 'episode', importance: 2, title: 'short title', createdAt: 0,
+      body: '- decided to switch the store to SQLite WAL because JSON rewrites were slow',
+    },
+    {
+      id: 'n00002', kind: 'episode', importance: 1, title: 'another', createdAt: 0,
+      body: '- fixed the inverted compactFallbackToModel flag',
+    },
+  ]
+  const text = buildNodeSummary({ sessionId: 's', nodes, maxChars: 3000 })[0].text
+  assert.match(text, /SQLite WAL because JSON rewrites were slow/, 'body content is present')
+  assert.match(text, /inverted compactFallbackToModel/, 'second body is present too')
+  // Titles alone would not carry this; the body must be the rendered material.
+  assert.match(text, /\[n00001\]/, 'the id is still addressable')
+})
+
+await test('summaryCanShrink rejects a checkpoint larger than its span', () => {
+  // Regression: 793 real compactions failed with `summary is not smaller than
+  // the shadowed content` because a fixed-size checkpoint was offered for a
+  // fixed-size span and the framing floor tipped it over.
+  const checkpoint = '# Memory checkpoint (lazy-memory)\n- [n1] value=1 episode\n  some body'
+  // A span far smaller than the checkpoint can never be replaced by it.
+  assert.equal(summaryCanShrink(checkpoint, 'User: hi'), false)
+  // A large span is comfortably replaceable.
+  assert.equal(summaryCanShrink(checkpoint, 'User: ' + 'x'.repeat(20000)), true)
+  // No region to measure means no evidence: do not second-guess.
+  assert.equal(summaryCanShrink(checkpoint, ''), true)
+  assert.equal(summaryCanShrink(null, 'x'.repeat(100)), false)
+})
+
+await test('summaryBudgetChars fits the budget to the span and honours the cap', () => {
+  // A big span may use the full configured cap.
+  assert.equal(summaryBudgetChars('x'.repeat(100000), 3000), 3000)
+  // A small span gets a proportionally smaller budget, never below the floor.
+  const small = summaryBudgetChars('x'.repeat(1200), 3000)
+  assert.ok(small < 3000, `a small span must shrink the budget, got ${small}`)
+  assert.ok(small >= 200, 'the budget never collapses to nothing')
+  // No region: keep the configured cap.
+  assert.equal(summaryBudgetChars('', 3000), 3000)
+  // A budget derived from a span always yields a checkpoint that fits it.
+  const region = 'User: ' + 'y'.repeat(4000)
+  const nodes = Array.from({ length: 6 }, (_, i) => ({
+    id: `n${i}`, kind: 'episode', importance: 1, createdAt: 0,
+    title: 't', body: 'body '.repeat(200),
+  }))
+  const budget = summaryBudgetChars(region, 3000)
+  const text = buildNodeSummary({ sessionId: 's', nodes, maxChars: budget })[0].text
+  assert.ok(text.length <= budget, `checkpoint ${text.length} exceeds budget ${budget}`)
+  assert.equal(summaryCanShrink(text, region), true, 'the sized checkpoint is accepted by the shrink rule')
+})
+
+await test('a too-small span falls back to the model instead of a doomed checkpoint', async () => {
+  class Engine {
+    async summarize() { return { summary: 'original', provider: 'model', model: 'm' } }
+  }
+  const engine = new Engine()
+  const modes = []
+  const nodes = [
+    { id: 'n1', title: 'one', body: 'x'.repeat(200), state: 'active' },
+    { id: 'n2', title: 'two', body: 'y'.repeat(200), state: 'active' },
+  ]
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    sessionIdFor() { return 's1' },
+    nodesFor() { return nodes },
+    allowModelFallback() { return true },
+    onSummary(_agent, mode) { modes.push(mode) },
+  })
+  // A one-line region cannot hold a 2-node checkpoint plus framing.
+  const out = await engine.summarize(
+    { messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] },
+    {}, undefined,
+  )
+  assert.equal(out.summary, 'original', 'the model path was used')
+  assert.deepEqual(modes, ['nodes-too-large'], 'the doomed checkpoint is reported, not returned')
+  handle.restore()
+})
+
+console.log(`\n${passed} compaction checks passed`)

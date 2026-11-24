@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "Lazy memory",
+    "description": "Distills finished turns into tiered memory, then injects only a bounded index at each step — the model recalls bodies on demand — with permanent facts kept in durable local memory.",
+    "detail": "docs/DETAIL.md"
+  },
+  "command": {
+    "memory": "Inspect and control lazy memory (status, index, maintain, export, import, adopt)."
+  }
+}

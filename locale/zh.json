@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "惰性记忆",
+    "description": "每回合结束后蒸馏为分层记忆，每步只注入有界索引——模型按需召回正文——并把永久事实保存在本地长期记忆中。",
+    "detail": "docs/DETAIL.md"
+  },
+  "command": {
+    "memory": "查看和控制惰性记忆（status、index、maintain、export、import、adopt）。"
+  }
+}

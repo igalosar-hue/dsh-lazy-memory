@@ -1,0 +1,1034 @@
+/**
+ * Browser half: the settings page for the lazy-memory row.
+ *
+ * It registers into two keyed slots on the Plugins page, like the shipped
+ * compaction-tower bundle:
+ *   - `plugins.row.config` under `<package>#<row id>` (the row detail page);
+ *   - `plugins.bundle.config` under the package name (the bundle page itself),
+ *     so the settings sit in the Plugins section just like Tower's panel.
+ * The row slot receives a `form` from the page owner; the bundle slot receives
+ * none, so there we build one from the `configForms` service. Only the fields
+ * the Host half marks `.volatile()` reach that form, so edits apply live.
+ */
+
+const NS = 'dsh-lazy-memory'
+/** React handle assigned inside the module factory; shared by view helpers. */
+let React
+const ROW_KEY = `${NS}#lazy-memory`
+/** Settings namespaces the Host may expose for this entry; resolved live via `whileServed`. */
+const CONFIG_NAMESPACES = ['include:lazy-memory', 'lazy-memory']
+
+const TEXT = {
+  en: {
+    intro: 'Changes apply without reloading the plugin. Every other setting lives in the profile patch and is edited from this entry page.',
+    groupDistill: 'Distillation',
+    groupInject: 'Context injection',
+    groupRoute: 'Distillation route',
+    groupTiered: 'Tiered memory',
+    groupTrace: 'Recall & tracing',
+    groupSoft: 'Soft compaction',
+    groupGate: 'Memory tiers (deterministic gate)',
+    distillMode: 'Distillation mode',
+    distillModeHint: 'Rules: deterministic, free, offline. Hybrid: use the LLM only when rule output is too thin. Model: always call the LLM.',
+    distillRuleMinChars: 'Hybrid model threshold',
+    distillRuleMinCharsHint: 'In hybrid mode, fall back to the LLM only when rule output is shorter than this many characters.',
+    tieringEnabled: 'Enable deterministic gate',
+    tieringEnabledHint: 'Run tier transitions, reminders, and lookup limits by rule instead of model choice.',
+    activationDecay: 'Activation decay',
+    activationDecayHint: 'How quickly unaccessed memory cools; higher cools faster.',
+    shortMaxNodes: 'Short-tier node limit',
+    shortMaxNodesHint: 'Nodes above this move to the long tier.',
+    shortMaxTokens: 'Short-tier token limit',
+    shortMaxTokensHint: 'Token budget that forces short-to-long demotion.',
+    shortMinNodes: 'Minimum short nodes',
+    shortMinNodesHint: 'Always retained, even under pressure.',
+    archiveAfterMs: 'Archive age (ms)',
+    archiveAfterMsHint: 'Age before an unused long node may be archived.',
+    archiveActivationMax: 'Archive activation ceiling',
+    archiveActivationMaxHint: 'Activation at or below which an old node is archived.',
+    archiveMissMin: 'Archive miss threshold',
+    archiveMissMinHint: 'Misses required before archiving.',
+    archiveImportanceMax: 'Archive importance ceiling (0-3)',
+    archiveImportanceMaxHint: 'Importance at or below which a node may be archived.',
+    reminderEveryNSteps: 'Reminder every N steps',
+    reminderEveryNStepsHint: 'Periodic short-tier reminder cadence.',
+    reminderCooldownSteps: 'Reminder cooldown steps',
+    reminderCooldownStepsHint: 'Steps before the same node can be reminded again.',
+    reminderMaxNodes: 'Reminder max nodes',
+    reminderMaxNodesHint: 'Maximum nodes in one reminder.',
+    reminderMaxTokens: 'Reminder token budget',
+    reminderMaxTokensHint: 'Token budget for one reminder.',
+    reminderMaxPerWindow: 'Reminders per window',
+    reminderMaxPerWindowHint: 'Maximum reminders in one sliding step window.',
+    budgetWindowSteps: 'Budget window steps',
+    budgetWindowStepsHint: 'Length of the sliding window for lookup budgets; independent of turn length.',
+    lookupGateEnabled: 'Enable lookup limits',
+    lookupGateEnabledHint: 'Only focus-set ids can be recalled; traces are charged per visited node.',
+    focusShortMax: 'Focus set: short nodes',
+    focusShortMaxHint: 'Top short nodes addressable in a step.',
+    focusMatchMax: 'Focus set: long matches',
+    focusMatchMaxHint: 'Long-tier keyword matches added to the step focus set.',
+    maxRecallsPerStep: 'Recall/trace calls per step',
+    maxRecallsPerStepHint: 'Hard cap on lookup calls per step.',
+    maxTraceNodesPerWindow: 'Trace nodes per window',
+    maxTraceNodesPerWindowHint: 'Total nodes a trace may visit in one sliding step window (needs 8 for a desire-3 trace).',
+    maxBodyTokensPerStep: 'Body tokens per step',
+    maxBodyTokensPerStepHint: 'Hard cap on memory body text loaded in one step.',
+    overrideBudgetPerWindow: 'Out-of-focus overrides per window',
+    overrideBudgetPerWindowHint: 'Explicit overrides allowed per sliding step window; each is logged.',
+    softCompaction: 'Use memory-native compaction',
+    softCompactionHint: 'Temporarily replaces compaction-basic\'s summary step: no extra model call, restored automatically when disabled.',
+    compactStoreRegion: 'Remember discarded regions',
+    compactStoreRegionHint: 'Save the region compaction removes as a memory node, so nothing is lost.',
+    compactFallbackToModel: 'Allow the LLM when memory is thin',
+    compactFallbackToModelHint: 'On: fall back to the original model summarizer when node material is too thin. Off: compaction never calls the LLM; a thin node checkpoint is still emitted.',
+    compactSummaryMinNodes: 'Minimum nodes for a model-free summary',
+    compactSummaryMinNodesHint: 'Below this count the LLM fallback is used.',
+    compactSummaryMinChars: 'Minimum material for a model-free summary',
+    compactSummaryMinCharsHint: 'Minimum abstract/body characters before skipping the LLM.',
+    compactOwnTrigger: 'Use lazy-memory thresholds',
+    compactOwnTriggerHint: 'Trigger compaction from the settings below instead of compaction-basic config.',
+    compactThresholdRatio: 'Trigger at window fraction',
+    compactThresholdRatioHint: 'Compaction starts when pressure reaches this share of the context window (0-1).',
+    compactThresholdTokens: 'Trigger at token size',
+    compactThresholdTokensHint: 'Absolute token threshold; the smaller of this and the window fraction wins. 0 disables; values below 8192 are raised to 8192.',
+    compactHeadroomTokens: 'Trigger headroom tokens',
+    compactHeadroomTokensHint: 'Tokens left unused beyond the output reservation before the trigger.',
+    compactRetainRatio: 'Retain recent tail fraction',
+    compactRetainRatioHint: 'Newest messages kept verbatim as a share of the message budget (0-1).',
+    compactRetries: 'Compaction retries',
+    compactRetriesHint: 'Extra attempts when pressure stays above the trigger.',
+    compactOverflowRetries: 'Overflow retries',
+    compactOverflowRetriesHint: 'Retries after a confirmed context-window overflow.',
+    batchStrategy: 'Step batching',
+    batchStrategyHint: 'Step is the only strategy: each turn splits into consecutive step groups. The former turn and move modes were removed.',
+    batchStepsPerNode: 'Steps per batch node',
+    batchStepsPerNodeHint: 'In step mode, group N consecutive steps into one node (1 = one node per step).',
+    injectIndexMaxTokens: 'Index token budget',
+    injectIndexMaxTokensHint: 'Token budget for the injected memory index.',
+    indexMaxNodes: 'Maximum index lines',
+    indexMaxNodesHint: 'Most important nodes shown at once.',
+    autoLinkTurns: 'Link consecutive episodes',
+    autoLinkTurnsHint: 'Chain episode nodes with prev/next links.',
+    groupTraceHint: 'Importance and desire are coarse buckets 0-3. Desire maps to hops: 3→8, 2→4, 1→2, 0→1.',
+    trivialFloor: 'Trivial-detail floor (0-3)',
+    trivialFloorHint: 'Predicted bucket at or below which a long trace gives up.',
+    fullScanPredictedMin: 'Full-scan predicted value (0-3)',
+    fullScanPredictedMinHint: 'Predicted value that qualifies a full scan.',
+    fullScanDesireMin: 'Full-scan desire',
+    fullScanDesireMinHint: 'Desire that qualifies a full scan.',
+    distillOnTurnEnd: 'Distil every finished turn',
+    distillOnTurnEndHint: 'Runs in the background after the turn closes; it never delays the turn.',
+    distillDelegatedSessions: 'Distil subagent sessions',
+    distillDelegatedSessionsHint: 'Their blocks stay inside their own sessions.',
+    minTurnChars: 'Skip turns shorter than this',
+    minTurnCharsHint: 'Characters of session log. 0 distils every turn.',
+    injectEnabled: 'Render the active set into the next step',
+    injectEnabledHint: 'Parking a block removes it from the next step.',
+    injectOnChangeOnly: 'Inject only when the set changed',
+    injectOnChangeOnlyHint: 'Off re-sends the snapshot on every step.',
+    injectMaxTokens: 'Block token budget',
+    injectMaxTokensHint: 'Tokens of swapped-in blocks rendered at once.',
+    memoryMaxTokens: 'Permanent-memory token budget',
+    memoryMaxTokensHint: 'Tokens of promoted facts rendered at once.',
+    maxActiveBlocks: 'Largest number of blocks rendered',
+    maxActiveBlocksHint: 'Newest blocks win when the set is larger.',
+    provider: 'Provider',
+    providerHint: 'Empty follows the session route.',
+    model: 'Model',
+    modelHint: 'Empty follows the session route.',
+    maxOutputTokens: 'Distillation output budget',
+    maxOutputTokensHint: 'Raise it if the distilled text is cut short.',
+    save: 'Save',
+    discard: 'Discard changes',
+    reset: 'Reset',
+    overridden: 'Overridden',
+    loading: 'Loading settings…',
+    unavailable: 'This entry has no settings form yet. Enable the plugin first.',
+    readOnly: 'This deployment stores settings read-only.',
+    saved: 'Saved.',
+    refused: 'The Host refused the change; your edits were kept.',
+    failed: 'The change could not be sent: {reason}',
+    summaryOn: 'Distils every finished turn and injects the active set into the next step.',
+    summaryOff: 'Automatic distillation is off.',
+    summaryDistillMode: 'Distillation: {mode}',
+    summaryBudgets: 'Blocks ≤{blocks}t · memories ≤{memory}t · up to {count} blocks.',
+    summaryRoute: 'Model: {route}',
+    sessionRoute: 'session route',
+    viewTitle: 'Lazy memory',
+    viewRefresh: 'Refresh',
+    viewLoading: 'Loading memory…',
+    viewOverview: 'Overview',
+    viewNodes: '{count} nodes · {blocks} blocks · {pinned} pinned',
+    viewIndexLine: 'index {lines}/{maxNodes} lines · {tokens}/{maxTokens} tokens · {hidden} hidden',
+    viewBudgets: 'focus {focus} ids · recalls {recalls}/{max} in window · step {step}',
+    viewTable: 'Memory nodes',
+    viewColId: 'ID',
+    viewColTier: 'Tier',
+    viewColValue: 'Value',
+    viewColImp: 'Imp',
+    viewColPin: 'Pin',
+    viewColAbstract: 'Abstract',
+    viewColTags: 'Tags',
+    viewColAge: 'Age',
+    viewTierShort: 'short',
+    viewTierLong: 'long',
+    viewTierArchived: 'archived',
+    viewDetail: 'Node detail',
+    viewDetailNone: 'Select a node to see its detail.',
+    viewDetailSource: 'seq {from}–{to}',
+    viewBodyTruncated: '… (body truncated)',
+    viewArchivedHint: 'Archived: recall the body to reactivate it.',
+    viewEmpty: 'No memory nodes yet. They appear here when turns are distilled.',
+    viewError: 'Could not load memory state: {error}',
+    viewMode: 'Distill: {mode}',
+    viewIndex: 'L0 index',
+    bundleLabel: 'Lazy memory settings',
+    viewModeRules: 'rules',
+    viewModeHybrid: 'hybrid',
+    viewModeModel: 'model',
+    viewDetailMetrics: '{value} (imp {imp}, pin {pin})',
+    viewPinned: '★',
+    viewUnpinned: '—',
+    viewAgeUnknown: '—',
+    viewAgeSec: '{n}s',
+    viewAgeMin: '{n}m',
+    viewAgeHour: '{n}h',
+    viewAgeDay: '{n}d',
+  },
+  zh: {
+    intro: '改动即时生效，不需要重载插件。其余配置保存在 profile 补丁里，从这个入口页编辑。',
+    groupDistill: '蒸馏',
+    groupInject: '上下文注入',
+    groupRoute: '蒸馏路由',
+    groupTiered: '分层记忆',
+    groupTrace: '召回与追溯',
+    groupSoft: '软压缩',
+    groupGate: '记忆分层（确定性闸门）',
+    distillMode: '蒸馏方式',
+    distillModeHint: '规则：确定性、免费、离线。混合：仅当规则结果过短时才调用模型。模型：始终调用 LLM。',
+    distillRuleMinChars: '混合模式模型阈值',
+    distillRuleMinCharsHint: '混合模式下，规则结果短于该字符数时才回退到 LLM。',
+    tieringEnabled: '启用确定性闸门',
+    tieringEnabledHint: '用规则而非模型决定分层、提醒和查找限制。',
+    activationDecay: '激活衰减',
+    activationDecayHint: '未访问记忆冷却速度，越大冷却越快。',
+    shortMaxNodes: '短期层节点上限',
+    shortMaxNodesHint: '超出后降为长期层。',
+    shortMaxTokens: '短期层 token 上限',
+    shortMaxTokensHint: '触发短期降为长期的 token 预算。',
+    shortMinNodes: '最少短期节点',
+    shortMinNodesHint: '压力下仍保留的最少节点数。',
+    archiveAfterMs: '归档年龄（毫秒）',
+    archiveAfterMsHint: '长期节点多久未用后可归档。',
+    archiveActivationMax: '归档激活上限',
+    archiveActivationMaxHint: '激活低于该值的旧节点会被归档。',
+    archiveMissMin: '归档未命中阈值',
+    archiveMissMinHint: '归档所需的未命中次数。',
+    archiveImportanceMax: '归档重要度上限（0-3）',
+    archiveImportanceMaxHint: '低于或等于该档位才允许归档。',
+    reminderEveryNSteps: '提醒周期（步）',
+    reminderEveryNStepsHint: '周期性短期提醒的频率。',
+    reminderCooldownSteps: '提醒冷却步数',
+    reminderCooldownStepsHint: '同一节点再次提醒前需间隔的步数。',
+    reminderMaxNodes: '提醒节点上限',
+    reminderMaxNodesHint: '单次提醒的最大节点数。',
+    reminderMaxTokens: '提醒 token 预算',
+    reminderMaxTokensHint: '单次提醒的 token 预算。',
+    reminderMaxPerWindow: '每窗口提醒次数',
+    reminderMaxPerWindowHint: '一个滑动步数窗口内最多提醒次数。',
+    budgetWindowSteps: '预算窗口步数',
+    budgetWindowStepsHint: '查找预算滑动窗口的长度，与 turn 长度无关。',
+    lookupGateEnabled: '启用查找限制',
+    lookupGateEnabledHint: '只能召回焦点集内的 id；追溯按访问节点计费。',
+    focusShortMax: '焦点集：短期节点',
+    focusShortMaxHint: '一步内可召回的顶层短期节点数。',
+    focusMatchMax: '焦点集：长期匹配',
+    focusMatchMaxHint: '加入焦点集的长期关键词匹配数。',
+    maxRecallsPerStep: '每步召回/追溯次数',
+    maxRecallsPerStepHint: '每步查找调用的硬上限。',
+    maxTraceNodesPerWindow: '每窗口追溯节点数',
+    maxTraceNodesPerWindowHint: '一个滑动步数窗口内追溯可访问的总节点数（8 才能运行 desire 3 的追溯）。',
+    maxBodyTokensPerStep: '每步正文 token 上限',
+    maxBodyTokensPerStepHint: '一步内可加载记忆正文的硬上限。',
+    overrideBudgetPerWindow: '每窗口越界覆盖次数',
+    overrideBudgetPerWindowHint: '每个滑动步数窗口允许的显式越界召回，每次都会记录。',
+    softCompaction: '使用记忆原生压缩',
+    softCompactionHint: '临时替换 compaction-basic 的摘要步骤：不额外调用模型，禁用后自动恢复。',
+    compactStoreRegion: '记住被丢弃的区段',
+    compactStoreRegionHint: '把压缩移除的区段存成记忆节点，避免丢失。',
+    compactFallbackToModel: '记忆不足时允许调用模型',
+    compactFallbackToModelHint: '开：记忆节点太少时回退到原来的模型摘要。关：压缩永不调用模型，即使素材很少也会生成一份确定性的节点摘要。',
+    compactSummaryMinNodes: '免模型摘要的最少节点数',
+    compactSummaryMinNodesHint: '低于该数量时使用模型回退。',
+    compactSummaryMinChars: '免模型摘要的最少字数',
+    compactSummaryMinCharsHint: '摘要/正文字符数不足时仍调用模型。',
+    compactOwnTrigger: '使用惰性记忆阈值',
+    compactOwnTriggerHint: '用下面的设置触发压缩，而不是 compaction-basic 的配置。',
+    compactThresholdRatio: '触发窗口比例',
+    compactThresholdRatioHint: '压力达到上下文窗口的这一比例时开始压缩（0-1）。',
+    compactThresholdTokens: '按 token 大小触发',
+    compactThresholdTokensHint: '绝对 token 阈值；与窗口比例取较小者生效。0 表示禁用；小于 8192 的值会被提升到 8192。',
+    compactHeadroomTokens: '触发预留 token',
+    compactHeadroomTokensHint: '在输出预留之外还留空的 token 数。',
+    compactRetainRatio: '保留近期尾部的比例',
+    compactRetainRatioHint: '按消息预算的比例原样保留最新消息（0-1）。',
+    compactRetries: '压缩重试次数',
+    compactRetriesHint: '压力仍高于阈值时的额外尝试次数。',
+    compactOverflowRetries: '溢出重试次数',
+    compactOverflowRetriesHint: '确认上下文溢出后的重试次数。',
+    batchStrategy: '按 step 分批',
+    batchStrategyHint: '只支持 step：每个 turn 按连续 step 分组。原有的 turn 和 move 模式已移除。',
+    batchStepsPerNode: '每节点步数',
+    batchStepsPerNodeHint: '按 step 分批时，每 N 个连续 step 合成一个节点（1 = 每步一个节点）。',
+    injectIndexMaxTokens: '索引 token 预算',
+    injectIndexMaxTokensHint: '注入记忆索引的 token 预算。',
+    indexMaxNodes: '索引最大行数',
+    indexMaxNodesHint: '一次显示最重要节点的条数。',
+    autoLinkTurns: '连接相邻情景',
+    autoLinkTurnsHint: '用 prev/next 把情景节点串成链。',
+    groupTraceHint: '重要度和意愿都是 0-3 档位；意愿对应跳数：3→8、2→4、1→2、0→1。',
+    trivialFloor: '琐碎阈值（0-3）',
+    trivialFloorHint: '预测档位低于或等于此值时，长追溯放弃。',
+    fullScanPredictedMin: '全扫描预测值（0-3）',
+    fullScanPredictedMinHint: '触发全量扫描所需的预测价值。',
+    fullScanDesireMin: '全扫描意愿',
+    fullScanDesireMinHint: '触发全量扫描所需的意愿。',
+    distillOnTurnEnd: '每个 turn 结束后自动蒸馏',
+    distillOnTurnEndHint: '在 turn 收尾后于后台运行，不会拖慢这一个 turn。',
+    distillDelegatedSessions: '同时蒸馏子代理会话',
+    distillDelegatedSessionsHint: '它们的记忆块只留在各自会话里。',
+    minTurnChars: '跳过短于该长度的 turn',
+    minTurnCharsHint: '以会话日志字符计，0 表示每轮都蒸馏。',
+    injectEnabled: '把当前集合渲染进下一步',
+    injectEnabledHint: 'park 一个块就会把它从下一步移除。',
+    injectOnChangeOnly: '仅在集合变化时注入',
+    injectOnChangeOnlyHint: '关闭后每一步都会重新发送快照。',
+    injectMaxTokens: '记忆块 token 预算',
+    injectMaxTokensHint: '一次最多渲染多少 token 的在用记忆块。',
+    memoryMaxTokens: '永久记忆 token 预算',
+    memoryMaxTokensHint: '一次最多渲染多少 token 的已提升事实。',
+    maxActiveBlocks: '同时渲染的最大块数',
+    maxActiveBlocksHint: '集合超出时保留最新的块。',
+    provider: '服务商',
+    providerHint: '留空则跟随会话路由。',
+    model: '模型',
+    modelHint: '留空则跟随会话路由。',
+    maxOutputTokens: '蒸馏输出预算',
+    maxOutputTokensHint: '蒸馏文本被截断时调高它。',
+    save: '保存',
+    discard: '放弃修改',
+    reset: '重置',
+    overridden: '已覆盖',
+    loading: '正在读取设置…',
+    unavailable: '该入口还没有设置表单，请先启用插件。',
+    readOnly: '该部署以只读方式保存设置。',
+    saved: '已保存。',
+    refused: '宿主拒绝了这次修改，你的改动仍保留着。',
+    failed: '修改未能送达：{reason}',
+    summaryOn: '每个 turn 结束后蒸馏，并把在用集合注入下一步。',
+    summaryOff: '自动蒸馏已关闭。',
+    summaryDistillMode: '蒸馏方式：{mode}',
+    summaryBudgets: '块 ≤{blocks}t · 永久记忆 ≤{memory}t · 最多 {count} 块。',
+    summaryRoute: '模型：{route}',
+    sessionRoute: '跟随会话路由',
+    viewTitle: '惰性记忆',
+    viewRefresh: '刷新',
+    viewLoading: '正在加载记忆…',
+    viewOverview: '概览',
+    viewNodes: '{count} 个节点 · {blocks} 个块 · {pinned} 个置顶',
+    viewIndexLine: '索引 {lines}/{maxNodes} 行 · {tokens}/{maxTokens} tokens · 隐藏 {hidden}',
+    viewBudgets: '焦点 {focus} 个 · 本窗口召回 {recalls}/{max} · 步 {step}',
+    viewTable: '记忆节点',
+    viewColId: 'ID',
+    viewColTier: '层',
+    viewColValue: '价值',
+    viewColImp: '重要度',
+    viewColPin: '置顶',
+    viewColAbstract: '摘要',
+    viewColTags: '标签',
+    viewColAge: '年龄',
+    viewTierShort: '短期',
+    viewTierLong: '长期',
+    viewTierArchived: '归档',
+    viewDetail: '节点详情',
+    viewDetailNone: '选择一个节点查看详情。',
+    viewDetailSource: 'seq {from}–{to}',
+    viewBodyTruncated: '…（正文已截断）',
+    viewArchivedHint: '已归档：召回正文可重新激活。',
+    viewEmpty: '还没有记忆节点。蒸馏 turn 后会出现在这里。',
+    viewError: '无法加载记忆状态：{error}',
+    viewMode: '蒸馏：{mode}',
+    viewIndex: 'L0 索引',
+    bundleLabel: '蒸馏记忆设置',
+    viewModeRules: '规则',
+    viewModeHybrid: '混合',
+    viewModeModel: '模型',
+    viewDetailMetrics: '{value}（重要度 {imp}，置顶 {pin}）',
+    viewPinned: '★',
+    viewUnpinned: '—',
+    viewAgeUnknown: '—',
+    viewAgeSec: '{n}秒',
+    viewAgeMin: '{n}分',
+    viewAgeHour: '{n}小时',
+    viewAgeDay: '{n}天',
+  },
+}
+
+/** Ordered form fields; `kind` decides the control. */
+const FIELDS = [
+  { group: 'groupDistill', key: 'distillOnTurnEnd', kind: 'boolean' },
+  { group: 'groupDistill', key: 'distillDelegatedSessions', kind: 'boolean' },
+  { group: 'groupDistill', key: 'distillMode', kind: 'select', options: ['rules', 'hybrid', 'model'] },
+  { group: 'groupDistill', key: 'distillRuleMinChars', kind: 'number', min: 0 },
+  { group: 'groupDistill', key: 'minTurnChars', kind: 'number' },
+  { group: 'groupInject', key: 'injectEnabled', kind: 'boolean' },
+  { group: 'groupInject', key: 'injectOnChangeOnly', kind: 'boolean' },
+  { group: 'groupInject', key: 'injectMaxTokens', kind: 'number' },
+  { group: 'groupInject', key: 'memoryMaxTokens', kind: 'number' },
+  { group: 'groupInject', key: 'maxActiveBlocks', kind: 'number' },
+  { group: 'groupRoute', key: 'provider', kind: 'text' },
+  { group: 'groupRoute', key: 'model', kind: 'text' },
+  { group: 'groupRoute', key: 'maxOutputTokens', kind: 'number' },
+  { group: 'groupTiered', key: 'batchStrategy', kind: 'select', options: ['step'] },
+  { group: 'groupTiered', key: 'batchStepsPerNode', kind: 'number', min: 1, step: 1 },
+  { group: 'groupTiered', key: 'injectIndexMaxTokens', kind: 'number' },
+  { group: 'groupTiered', key: 'indexMaxNodes', kind: 'number' },
+  { group: 'groupTiered', key: 'autoLinkTurns', kind: 'boolean' },
+  { group: 'groupTrace', key: 'trivialFloor', kind: 'select', options: [0, 1, 2, 3] },
+  { group: 'groupTrace', key: 'fullScanPredictedMin', kind: 'select', options: [0, 1, 2, 3] },
+  { group: 'groupTrace', key: 'fullScanDesireMin', kind: 'select', options: [0, 1, 2, 3] },
+  { group: 'groupSoft', key: 'softCompaction', kind: 'boolean' },
+  { group: 'groupSoft', key: 'compactStoreRegion', kind: 'boolean' },
+  { group: 'groupSoft', key: 'compactFallbackToModel', kind: 'boolean' },
+  { group: 'groupSoft', key: 'compactSummaryMinNodes', kind: 'number' },
+  { group: 'groupSoft', key: 'compactSummaryMinChars', kind: 'number' },
+  { group: 'groupSoft', key: 'compactOwnTrigger', kind: 'boolean' },
+  { group: 'groupSoft', key: 'compactThresholdRatio', kind: 'number', step: 0.05, min: 0.02, max: 0.98 },
+  { group: 'groupSoft', key: 'compactThresholdTokens', kind: 'number', min: 0, step: 1024 },
+  { group: 'groupSoft', key: 'compactHeadroomTokens', kind: 'number' },
+  { group: 'groupSoft', key: 'compactRetainRatio', kind: 'number', step: 0.01, min: 0.02, max: 0.97 },
+  { group: 'groupSoft', key: 'compactRetries', kind: 'number' },
+  { group: 'groupSoft', key: 'compactOverflowRetries', kind: 'number' },
+  { group: 'groupGate', key: 'tieringEnabled', kind: 'boolean' },
+  { group: 'groupGate', key: 'activationDecay', kind: 'number', step: 0.05, min: 0, max: 1 },
+  { group: 'groupGate', key: 'shortMaxNodes', kind: 'number' },
+  { group: 'groupGate', key: 'shortMaxTokens', kind: 'number' },
+  { group: 'groupGate', key: 'shortMinNodes', kind: 'number' },
+  { group: 'groupGate', key: 'archiveAfterMs', kind: 'number' },
+  { group: 'groupGate', key: 'archiveActivationMax', kind: 'number', step: 0.05, min: 0, max: 1 },
+  { group: 'groupGate', key: 'archiveMissMin', kind: 'number' },
+  { group: 'groupGate', key: 'archiveImportanceMax', kind: 'select', options: [0, 1, 2, 3] },
+  { group: 'groupGate', key: 'reminderEveryNSteps', kind: 'number' },
+  { group: 'groupGate', key: 'reminderCooldownSteps', kind: 'number' },
+  { group: 'groupGate', key: 'reminderMaxNodes', kind: 'number' },
+  { group: 'groupGate', key: 'reminderMaxTokens', kind: 'number' },
+  { group: 'groupGate', key: 'reminderMaxPerWindow', kind: 'number' },
+  { group: 'groupGate', key: 'budgetWindowSteps', kind: 'number' },
+  { group: 'groupGate', key: 'lookupGateEnabled', kind: 'boolean' },
+  { group: 'groupGate', key: 'focusShortMax', kind: 'number' },
+  { group: 'groupGate', key: 'focusMatchMax', kind: 'number' },
+  { group: 'groupGate', key: 'maxRecallsPerStep', kind: 'number' },
+  { group: 'groupGate', key: 'maxTraceNodesPerWindow', kind: 'number' },
+  { group: 'groupGate', key: 'maxBodyTokensPerStep', kind: 'number' },
+  { group: 'groupGate', key: 'overrideBudgetPerWindow', kind: 'number' },
+]
+
+const CSS = `
+.dm-settings { display: flex; flex-direction: column; gap: 16px; font-size: 13px; color: var(--dsw-alias-label-primary); }
+.dm-intro { margin: 0; line-height: 20px; color: var(--dsw-alias-label-secondary); }
+.dm-summary { margin: 0; line-height: 20px; color: var(--dsw-alias-label-secondary); }
+.dm-group { display: flex; flex-direction: column; gap: 10px; }
+.dm-group > h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.dm-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.dm-label { display: flex; flex-direction: column; gap: 2px; max-width: 58%; }
+.dm-hint { color: var(--dsw-alias-label-tertiary); line-height: 18px; }
+.dm-control { display: flex; align-items: center; gap: 8px; }
+.dm-control input[type="number"], .dm-control input[type="text"] { min-height: 32px; width: 170px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); padding: 0 8px; font: inherit; }
+.dm-control input[type="checkbox"] { width: 16px; height: 16px; }
+.dm-tag { align-self: flex-start; font-size: 11px; padding: 0 6px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 999px; color: var(--dsw-alias-label-tertiary); }
+.dm-actions { display: flex; align-items: center; gap: 8px; }
+.dm-actions button { min-height: 30px; padding: 0 12px; border-radius: var(--dsw-radius-md); border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; cursor: pointer; }
+.dm-actions button[data-primary] { border-color: transparent; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); }
+.dm-actions button:disabled { opacity: 0.5; cursor: default; }
+.dm-status { margin: 0; line-height: 20px; color: var(--dsw-alias-label-secondary); }
+.dm-status[data-tone="error"] { color: var(--dsw-alias-label-primary); }
+`
+
+/** Styles for the read-only Memory conversation view. Prefixed `lm-`, theme tokens only. */
+const VIEW_CSS = `
+.lm-root { display: flex; flex-direction: column; gap: 14px; padding: 14px 14px 40px; font-size: 13px; line-height: 1.5; color: var(--dsw-alias-label-primary); height: 100%; overflow: auto; box-sizing: border-box; }
+.lm-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lm-title { font-weight: 600; font-size: 14px; }
+.lm-muted { color: var(--dsw-alias-label-secondary); }
+.lm-btn { border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); border-radius: 6px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.lm-btn:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-1); }
+.lm-btn:disabled { opacity: 0.5; cursor: default; }
+.lm-card { border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--dsw-alias-bg-layer-1); }
+.lm-card-title { font-weight: 600; font-size: 12px; color: var(--dsw-alias-label-secondary); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.lm-bars { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: var(--dsw-alias-bg-base); }
+.lm-bar-short { background: var(--dsw-alias-brand-primary); }
+.lm-bar-long { background: var(--dsw-alias-state-warn-primary); }
+.lm-bar-archived { background: var(--dsw-alias-label-tertiary); }
+.lm-stats { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.lm-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+.lm-dot-short { background: var(--dsw-alias-brand-primary); }
+.lm-dot-long { background: var(--dsw-alias-state-warn-primary); }
+.lm-dot-archived { background: var(--dsw-alias-label-tertiary); }
+.lm-table-wrap { max-height: 38vh; overflow: auto; border-radius: 6px; }
+.lm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.lm-table th { text-align: left; font-weight: 600; color: var(--dsw-alias-label-secondary); padding: 3px 6px; border-bottom: 0.5px solid var(--dsw-alias-border-l4); position: sticky; top: 0; background: var(--dsw-alias-bg-layer-1); }
+.lm-table td { padding: 3px 6px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); vertical-align: top; }
+.lm-row { cursor: pointer; }
+.lm-row:hover { background: var(--dsw-alias-bg-layer-2); }
+.lm-row:focus-visible { outline: 1px solid var(--dsw-alias-brand-primary); outline-offset: -1px; }
+.lm-row-selected { background: var(--dsw-alias-bg-layer-2); }
+.lm-pill { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); }
+.lm-pill-short { color: var(--dsw-alias-brand-primary); }
+.lm-pill-long { color: var(--dsw-alias-state-warn-primary); }
+.lm-pill-archived { color: var(--dsw-alias-label-tertiary); }
+.lm-pin { color: var(--dsw-alias-state-warn-primary); }
+.lm-tag { display: inline-block; margin-right: 4px; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+.lm-detail { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 12px; }
+.lm-detail dt { color: var(--dsw-alias-label-secondary); }
+.lm-detail dd { margin: 0; word-break: break-word; }
+.lm-body { white-space: pre-wrap; font-family: inherit; background: var(--dsw-alias-bg-base); border-radius: 6px; padding: 8px; max-height: 200px; overflow: auto; }
+.lm-hint { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+.lm-err { color: var(--dsw-alias-state-error-primary); font-size: 12px; }
+.lm-empty { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+.lm-index { white-space: pre-wrap; font-size: 11px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); border-radius: 6px; padding: 8px; max-height: 160px; overflow: auto; }
+`
+
+/**
+ * Pick a dictionary from the live client locale.
+ * @param {any} locale - the client locale service.
+ * @returns {(key: string, params?: object) => string} translator.
+ */
+function bindText(locale) {
+  const snapshot = locale?.getLocale?.() ?? locale?.getSnapshot?.()
+  const id = String(snapshot?.id ?? snapshot?.locale ?? 'en')
+  const dict = id.toLowerCase().startsWith('zh') ? TEXT.zh : TEXT.en
+  return (key, params) => {
+    const template = dict[key] ?? TEXT.en[key] ?? key
+    return params === undefined ? template : template.replace(/\{(\w+)\}/g, (_match, name) => String(params[name] ?? ''))
+  }
+}
+
+/**
+ * @param {any} state - settings snapshot.
+ * @param {string} key - field name.
+ * @returns {boolean} whether the field carries a user override.
+ */
+function isOverridden(state, key) {
+  const user = state?.user
+  return user !== null && typeof user === 'object' && Object.prototype.hasOwnProperty.call(user, key)
+}
+
+/**
+ * Build the compact one-liner the row shows on the bundle page.
+ * @param {any} React - React runtime.
+ * @param {Function} t - translator.
+ * @param {any} state - accepted settings snapshot.
+ * @returns {any} summary element.
+ */
+function summaryElement(React, t, state) {
+  const value = state?.value ?? {}
+  const route = value.provider && value.model ? `${value.provider}/${value.model}` : t('sessionRoute')
+  const lines = [
+    value.distillOnTurnEnd === false ? t('summaryOff') : t('summaryOn'),
+    t('summaryDistillMode', { mode: value.distillMode ?? 'rules' }),
+    t('summaryBudgets', {
+      blocks: value.injectMaxTokens ?? '?',
+      memory: value.memoryMaxTokens ?? '?',
+      count: value.maxActiveBlocks ?? '?',
+    }),
+    t('summaryRoute', { route }),
+  ]
+  return React.createElement('div', { className: 'dm-settings' },
+    React.createElement('style', null, CSS),
+    lines.map((line, index) => React.createElement('p', { className: 'dm-summary', key: index }, line)))
+}
+
+/**
+ * Build the full configuration page.
+ * @param {any} React - React runtime.
+ * @param {Function} t - translator.
+ * @param {any} form - page-owner form: `{state, mutate}`.
+ * @returns {any} page element.
+ */
+function pageElement(React, t, form) {
+  const [, bump] = React.useState(0)
+  const [drafts, setDrafts] = React.useState({})
+  const [busy, setBusy] = React.useState(false)
+  const [notice, setNotice] = React.useState(null)
+  const state = form.state
+  const revision = state?.revision
+
+  // A settled write replaces the owner's snapshot; drop drafts that landed.
+  React.useEffect(() => { setDrafts({}) }, [revision])
+
+  const value = state?.value ?? {}
+  const status = state?.status ?? 'loading'
+  const writable = state?.writable !== false
+  const disabled = !writable || busy
+  const draftKeys = Object.keys(drafts)
+
+  const submit = async (ops, onAccepted) => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      const accepted = await form.mutate(ops, revision)
+      if (accepted) onAccepted()
+      else setNotice({ tone: 'error', text: t('refused') })
+    } catch (error) {
+      setNotice({ tone: 'error', text: t('failed', { reason: error instanceof Error ? error.message : String(error) }) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const save = () => submit(
+    draftKeys.map((key) => ({ op: 'set', path: [key], value: drafts[key] })),
+    () => {
+      setDrafts({})
+      setNotice({ tone: 'ok', text: t('saved') })
+    },
+  )
+
+  const reset = (key) => submit([{ op: 'unset', path: [key] }], () => {
+    setDrafts((current) => {
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  })
+
+  const rows = FIELDS.map((field) => {
+    const dirty = Object.prototype.hasOwnProperty.call(drafts, field.key)
+    const current = dirty ? drafts[field.key] : value[field.key]
+    const edit = (next) => {
+      setNotice(null)
+      setDrafts((existing) => ({ ...existing, [field.key]: next }))
+    }
+    let control
+    if (field.kind === 'boolean') {
+      control = React.createElement('input', {
+        type: 'checkbox',
+        checked: current === true,
+        disabled,
+        'aria-label': t(field.key),
+        onChange: (event) => edit(event.target.checked),
+      })
+    } else if (field.kind === 'number') {
+      control = React.createElement('input', {
+        type: 'number',
+        value: current === undefined || current === null ? '' : String(current),
+        disabled,
+        'aria-label': t(field.key),
+        ...(field.step === undefined ? {} : { step: field.step }),
+        ...(field.min === undefined ? {} : { min: field.min }),
+        ...(field.max === undefined ? {} : { max: field.max }),
+        onChange: (event) => {
+          const raw = event.target.value
+          if (raw === '') edit(0)
+          else if (Number.isFinite(Number(raw))) edit(Number(raw))
+        },
+      })
+    } else if (field.kind === 'select') {
+      control = React.createElement('select', {
+        value: current === undefined || current === null ? '' : String(current),
+        disabled,
+        'aria-label': t(field.key),
+        onChange: (event) => {
+          const raw = event.target.value
+          const match = (field.options ?? []).find(option => String(option) === raw)
+          edit(match !== undefined ? match : raw)
+        },
+      }, (field.options ?? []).map(option => React.createElement('option', {
+        key: String(option),
+        value: String(option),
+      }, String(option))))
+    } else {
+      control = React.createElement('input', {
+        type: 'text',
+        value: current === undefined || current === null ? '' : String(current),
+        disabled,
+        'aria-label': t(field.key),
+        onChange: (event) => edit(event.target.value),
+      })
+    }
+    return React.createElement('div', { className: 'dm-row', key: field.key },
+      React.createElement('div', { className: 'dm-label' },
+        React.createElement('span', null, t(field.key)),
+        React.createElement('span', { className: 'dm-hint' }, t(`${field.key}Hint`)),
+        dirty ? React.createElement('span', { className: 'dm-tag' }, t('overridden')) : null),
+      React.createElement('div', { className: 'dm-control' },
+        control,
+        isOverridden(state, field.key)
+          ? React.createElement('button', {
+            type: 'button',
+            disabled,
+            onClick: () => { void reset(field.key) },
+          }, t('reset'))
+          : null))
+  })
+
+  const groups = []
+  let openGroup = null
+  for (let index = 0; index < rows.length; index += 1) {
+    const field = FIELDS[index]
+    if (openGroup === null || openGroup.name !== field.group) {
+      openGroup = { name: field.group, rows: [] }
+      groups.push(openGroup)
+    }
+    openGroup.rows.push(rows[index])
+  }
+
+  const body = status === 'loading'
+    ? React.createElement('p', { className: 'dm-status' }, t('loading'))
+    : status === 'unavailable'
+      ? React.createElement('p', { className: 'dm-status' }, t('unavailable'))
+      : React.createElement(React.Fragment, null,
+        groups.map((group) => React.createElement('section', { className: 'dm-group', key: group.name },
+          React.createElement('h3', null, t(group.name)),
+          group.rows)),
+        React.createElement('div', { className: 'dm-actions' },
+          React.createElement('button', {
+            type: 'button',
+            'data-primary': true,
+            disabled: disabled || draftKeys.length === 0,
+            onClick: () => { void save() },
+          }, t('save')),
+          React.createElement('button', {
+            type: 'button',
+            disabled: disabled || draftKeys.length === 0,
+            onClick: () => { setDrafts({}); setNotice(null) },
+          }, t('discard'))),
+        notice === null ? null : React.createElement('p', { className: 'dm-status', 'data-tone': notice.tone }, notice.text))
+
+  return React.createElement('div', { className: 'dm-settings' },
+    React.createElement('style', null, CSS),
+    React.createElement('p', { className: 'dm-intro' }, t('intro')),
+    writable ? null : React.createElement('p', { className: 'dm-status' }, t('readOnly')),
+    body)
+}
+
+/** Fetch the read-only Memory snapshot from the same-origin host route. */
+async function loadMemoryState(sessionId) {
+  const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+  const response = await fetch(`/lazymemory/state${query}`, { headers: { accept: 'application/json' } })
+  let body
+  try {
+    body = await response.json()
+  } catch {
+    throw new Error(`HTTP ${response.status}`)
+  }
+  if (body?.ok === false) throw new Error(body.error ?? `HTTP ${response.status}`)
+  return body
+}
+
+/** Format an age in ms as a short human string. */
+function formatAge(ms, t) {
+  if (!Number.isFinite(ms)) return t('viewAgeUnknown')
+  if (ms < 60000) return t('viewAgeSec', { n: Math.max(0, Math.round(ms / 1000)) })
+  if (ms < 3600000) return t('viewAgeMin', { n: Math.round(ms / 60000) })
+  if (ms < 86400000) return t('viewAgeHour', { n: Math.round(ms / 3600000) })
+  return t('viewAgeDay', { n: Math.round(ms / 86400000) })
+}
+
+/** Localized mode label with a raw fallback for unknown modes. */
+function modeLabel(t, mode) {
+  const key = `viewMode${String(mode ?? '').charAt(0).toUpperCase()}${String(mode ?? '').slice(1)}`
+  return TEXT.en[key] !== undefined ? t(key) : String(mode ?? '—')
+}
+
+/** Render one tier bar segment. */
+function TierBar({ t, tiers, total }) {
+  const h = React.createElement
+  const parts = [
+    { key: 'short', cls: 'lm-bar-short', count: tiers.short ?? 0 },
+    { key: 'long', cls: 'lm-bar-long', count: tiers.long ?? 0 },
+    { key: 'archived', cls: 'lm-bar-archived', count: tiers.archived ?? 0 },
+  ]
+  return h('div', { className: 'lm-bars', role: 'img', 'aria-label': t('viewOverview') },
+    parts.map(part => part.count > 0
+      ? h('div', {
+        key: part.key,
+        className: part.cls,
+        style: { width: `${total > 0 ? (part.count / total) * 100 : 0}%` },
+        title: `${t(`viewTier${part.key.charAt(0).toUpperCase()}${part.key.slice(1)}`)}: ${part.count}`,
+      })
+      : null))
+}
+
+/** Overview card: tier distribution, index budget and lookup budgets. */
+function OverviewCard({ t, state }) {
+  const h = React.createElement
+  const tiers = state.tiers ?? {}
+  const total = state.totals?.nodes ?? 0
+  const tierLine = ['short', 'long', 'archived'].map((tier) => {
+    const label = t(`viewTier${tier.charAt(0).toUpperCase()}${tier.slice(1)}`)
+    return `${label} ${tiers[tier] ?? 0}`
+  }).join(' · ')
+  return h('section', { className: 'lm-card' },
+    h('div', { className: 'lm-card-title' }, t('viewOverview'),
+      h('span', { className: 'lm-hint' }, t('viewMode', { mode: modeLabel(t, state.settings?.distillMode ?? 'rules') }))),
+    h(TierBar, { t, tiers, total }),
+    h('div', { className: 'lm-stats' },
+      h('span', null, t('viewNodes', {
+        count: total,
+        blocks: state.totals?.blocks ?? 0,
+        pinned: state.totals?.pinned ?? 0,
+      })),
+      h('span', null, tierLine)),
+    h('div', { className: 'lm-hint' }, t('viewIndexLine', {
+      lines: state.index?.lines ?? 0,
+      maxNodes: state.settings?.indexMaxNodes ?? 0,
+      tokens: state.index?.tokens ?? 0,
+      maxTokens: state.settings?.indexMaxTokens ?? 0,
+      hidden: state.index?.hidden ?? 0,
+    })),
+    h('div', { className: 'lm-hint' }, t('viewBudgets', {
+      focus: state.budgets?.focusIds ?? 0,
+      recalls: state.budgets?.recallsThisWindow ?? 0,
+      max: state.budgets?.maxRecallsPerStep ?? 0,
+      step: state.budgets?.step ?? 0,
+    })))
+}
+
+/** Nodes table. Each row selects a node for the detail card. */
+function NodesTable({ t, state, selectedId, onSelect }) {
+  const h = React.createElement
+  const nodes = state.nodes ?? []
+  if (nodes.length === 0) return h('p', { className: 'lm-empty' }, t('viewEmpty'))
+  const head = [
+    t('viewColId'), t('viewColTier'), t('viewColValue'), t('viewColImp'),
+    t('viewColPin'), t('viewColAbstract'), t('viewColTags'), t('viewColAge'),
+  ]
+  const cell = (key, content, className) => h('td', { key, className }, content)
+  return h('div', { className: 'lm-table-wrap' },
+    h('table', { className: 'lm-table' },
+      h('thead', null, h('tr', null, head.map((label, i) => h('th', { key: i }, label)))),
+      h('tbody', null, nodes.map((node) => {
+        const selected = node.id === selectedId
+        const abstract = node.abstract || node.title || (node.body ?? '').slice(0, 80)
+        return h('tr', {
+          key: node.id,
+          className: `lm-row${selected ? ' lm-row-selected' : ''}`,
+          tabIndex: 0,
+          role: 'button',
+          'aria-selected': selected,
+          onClick: () => onSelect(node.id),
+          onKeyDown: (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              onSelect(node.id)
+            }
+          },
+        }, [
+          cell('id', node.id),
+          cell('tier', h('span', { className: `lm-pill lm-pill-${node.tier}` }, t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`))),
+          cell('value', String(node.value ?? 0)),
+          cell('imp', String(node.importance ?? 0)),
+          cell('pin', node.pinned ? h('span', { className: 'lm-pin', title: t('viewPinned') }, t('viewPinned')) : ''),
+          cell('abstract', abstract),
+          cell('tags', (node.tags ?? []).map(tag => h('span', { key: tag, className: 'lm-tag' }, tag))),
+          cell('age', formatAge(node.ageMs, t)),
+        ])
+      }))))
+}
+
+/** Detail card for the selected node. */
+function DetailCard({ t, node }) {
+  const h = React.createElement
+  if (node === undefined || node === null) {
+    return h('section', { className: 'lm-card' },
+      h('div', { className: 'lm-card-title' }, t('viewDetail')),
+      h('p', { className: 'lm-empty' }, t('viewDetailNone')))
+  }
+  const source = node.source !== null && typeof node.source === 'object' ? node.source : null
+  return h('section', { className: 'lm-card' },
+    h('div', { className: 'lm-card-title' }, t('viewDetail'), h('span', { className: 'lm-hint' }, node.id)),
+    h('dl', { className: 'lm-detail' },
+      h('dt', null, t('viewColTier')), h('dd', null, t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`)),
+      h('dt', null, t('viewColValue')), h('dd', null, t('viewDetailMetrics', {
+        value: node.value ?? 0,
+        imp: node.importance ?? 0,
+        pin: node.pinned ? t('viewPinned') : t('viewUnpinned'),
+      })),
+      source === null ? null : [h('dt', { key: 'src' }, t('viewDetailSource', { from: source.fromSeq, to: source.toSeq })), h('dd', { key: 'srcv' }, source.sessionId)],
+      (node.tags ?? []).length > 0 ? [h('dt', { key: 'tags' }, t('viewColTags')), h('dd', { key: 'tagsv' }, node.tags.join(', '))] : null),
+    h('div', { className: 'lm-body' }, node.body ?? ''),
+    node.bodyTruncated ? h('div', { className: 'lm-hint' }, t('viewBodyTruncated')) : null,
+    node.tier === 'archived' ? h('div', { className: 'lm-hint' }, t('viewArchivedHint')) : null)
+}
+
+/** The read-only Memory view mounted in the `conversation.view` slot. */
+function MemoryView(props) {
+  const h = React.createElement
+  const ctx = props.ctx
+  const sessionId = typeof props?.sessionId === 'string' && props.sessionId.length > 0 ? props.sessionId : null
+  const locale = ctx.locale
+  const [, bump] = React.useState(0)
+  React.useEffect(() => locale?.subscribe?.(() => bump((value) => value + 1)), [locale])
+  const t = bindText(locale)
+
+  const [state, setState] = React.useState(null)
+  const [error, setError] = React.useState(null)
+  const [busy, setBusy] = React.useState(false)
+  const [selectedId, setSelectedId] = React.useState(null)
+
+  const refresh = React.useCallback((background = false) => {
+    if (background !== true) setBusy(true)
+    loadMemoryState(sessionId)
+      .then((next) => {
+        setState(next)
+        setError(null)
+        setSelectedId((current) => (current !== null && (next.nodes ?? []).some(node => node.id === current) ? current : null))
+      })
+      .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => { if (background !== true) setBusy(false) })
+  }, [sessionId])
+
+  React.useEffect(() => {
+    refresh(false)
+    // Poll only while the tab is visible; a stale snapshot on a hidden tab is
+    // harmless because the next focus refresh picks up the latest state.
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') refresh(true)
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [refresh])
+
+  const selected = (state?.nodes ?? []).find(node => node.id === selectedId) ?? null
+  return h('div', { className: 'lm-root' },
+    h('style', null, VIEW_CSS),
+    h('div', { className: 'lm-head' },
+      h('span', { className: 'lm-title' }, t('viewTitle')),
+      state?.session?.shortId ? h('span', { className: 'lm-muted' }, state.session.shortId) : null,
+      h('button', {
+        type: 'button', className: 'lm-btn', disabled: busy, onClick: () => refresh(),
+      }, t('viewRefresh'))),
+    error !== null ? h('div', { className: 'lm-err' }, t('viewError', { error })) : null,
+    state === null && error === null
+      ? h('p', { className: 'lm-muted' }, t('viewLoading'))
+      : state === null
+        ? null
+        : h(React.Fragment, null,
+        h(OverviewCard, { t, state }),
+        h('section', { className: 'lm-card' },
+          h('div', { className: 'lm-card-title' }, t('viewTable')),
+          h(NodesTable, { t, state, selectedId, onSelect: setSelectedId })),
+        h(DetailCard, { t, node: selected }),
+        h('section', { className: 'lm-card' },
+          h('div', { className: 'lm-card-title' }, t('viewIndex')),
+          h('div', { className: 'lm-index' }, state.index?.text ?? ''))))
+}
+
+window.__ModuleLoader__.load({
+  id: NS,
+  factory(require) {
+    React = require('react')
+
+    /**
+     * Compact row summary; mounted only for `view: 'summary'`.
+     * @param {{t: Function, state: any}} props - translator and accepted values.
+     * @returns {any} summary element.
+     */
+    function SummaryView(props) {
+      return summaryElement(React, props.t, props.state)
+    }
+
+    /**
+     * Full configuration page; mounted only for `view: 'page'`.
+     * @param {{t: Function, form: any}} props - translator and page form.
+     * @returns {any} page element.
+     */
+    function PageView(props) {
+      return pageElement(React, props.t, props.form)
+    }
+
+    return {
+      inject: ['slots', 'locale', 'configForms'],
+      apply(ctx) {
+        /**
+         * Resolve which namespace the Host actually serves for this row. The
+         * same entry appears as `include:lazy-memory` or `lazy-memory`
+         * across builds; pick whichever is live so the bundle page can build
+         * its own form (the bundle slot receives no owner form).
+         */
+        const served = { namespace: CONFIG_NAMESPACES[0] }
+        ctx.effect(() => ctx.configForms.whileServed(CONFIG_NAMESPACES, (available) => {
+          served.namespace = CONFIG_NAMESPACES.find(name => available.has(name)) ?? CONFIG_NAMESPACES[0]
+          return () => {}
+        }))
+        /**
+         * Subscribe to either an owner-supplied form (row slot) or a form we
+         * build from `configForms` (bundle slot). Both expose an identical
+         * `{state, mutate}` page contract to the renderer.
+         */
+        function usePageForm(ownerForm, namespace) {
+          const [snapshot, setSnapshot] = React.useState(() => ownerForm?.state)
+          React.useEffect(() => {
+            if (ownerForm !== undefined && ownerForm !== null) {
+              setSnapshot(ownerForm.state)
+              return undefined
+            }
+            const form = ctx.configForms?.get?.(namespace)
+            if (form === undefined || form === null) return undefined
+            setSnapshot(form.getSnapshot())
+            return form.subscribe(() => setSnapshot(form.getSnapshot()))
+          }, [ownerForm, namespace])
+          if (ownerForm !== undefined && ownerForm !== null) return ownerForm
+          if (snapshot === undefined) return undefined
+          const form = ctx.configForms?.get?.(namespace)
+          if (form === undefined || form === null) return undefined
+          return {
+            state: snapshot,
+            mutate: (ops, revision) => form.mutate(ops, revision),
+          }
+        }
+
+        /** Route the owner's requested view to the component that owns its hooks. */
+        function LazyMemorySettings(props) {
+          const [, bump] = React.useState(0)
+          React.useEffect(() => ctx.locale.subscribe(() => bump((value) => value + 1)), [])
+          const t = bindText(ctx.locale)
+          const bundlePage = props?.slot === 'bundle'
+          const form = usePageForm(props?.form, served.namespace)
+          if (props?.view === 'summary' && !bundlePage) {
+            return React.createElement(SummaryView, { t, state: form?.state })
+          }
+          if (form === undefined || form === null) {
+            return React.createElement('div', { className: 'dm-settings' },
+              React.createElement('style', null, CSS),
+              React.createElement('p', { className: 'dm-status' }, t('unavailable')))
+          }
+          return React.createElement(PageView, { t, form })
+        }
+
+        ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+          name: 'plugins.row.config',
+          key: ROW_KEY,
+        }, (props) => React.createElement(LazyMemorySettings, { ...props, slot: 'row' }))))
+
+        ctx.effect(() => ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: NS,
+          label: () => bindText(ctx.locale)('bundleLabel'),
+        }, (props) => React.createElement(LazyMemorySettings, { ...props, slot: 'bundle' }))))
+
+        // Read-only memory dashboard as a conversation-scoped tab beside
+        // Chat / Trajectory. The slot owner does not pass sessionId, so pin it
+        // through the registration's inject option (same pattern as Tower).
+        ctx.effect(() => ctx.slots.inject('conversation.view', () => ctx.slots.register({
+          name: 'conversation.view',
+          id: 'memory',
+          order: 45,
+          label: () => bindText(ctx.locale)('viewTitle'),
+          inject: (sessionId) => ({ sessionId }),
+        }, (props) => React.createElement(MemoryView, { ...props, ctx }))))
+      },
+    }
+  },
+})
