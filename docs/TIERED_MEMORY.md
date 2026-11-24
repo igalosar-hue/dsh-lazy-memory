@@ -248,10 +248,9 @@ plausibly still exists. So a trace may be started in one of two modes:
 (the default) picks `full` only when both values clear the thresholds, otherwise
 `chain`. A full scan is intentionally "less efficient but more complete" — the
 model deciding the memory is important enough to pay for a broad search. It is
-still bounded: `fullScanPageSize` nodes per page, a `fullScanBudget` cap on
-total nodes examined, and explicit pagination via `memory_search` / `memory_trace`
-continuation, so "going through the entire memory" never becomes an unbounded
-loop. The failure-log/miss accounting applies to both modes; a full scan that
+still bounded: a `fullScanBudget` cap on total nodes examined, and explicit
+pagination via `memory_search` / `memory_trace` continuation, so "going through
+the entire memory" never becomes an unbounded loop. The failure-log/miss accounting applies to both modes; a full scan that
 finds nothing still records a give-up.
 
 ### Failure logging → future pruning
@@ -281,7 +280,8 @@ never auto-follows a link: recall returns one body, and continuing is always the
 model's next call. The chain length is capped by the desire bucket
 (`desireToHops`), the window budget `maxTraceNodesPerWindow` bounds how many
 nodes a trace may visit across the last `budgetWindowSteps` steps, and the
-failure log is bounded (`traceFailureLimit`) with oldest-first rotation. This
+failure log is bounded by the store's fixed `TRACE_LIMIT` (200) with oldest-first
+rotation. This
 keeps a "dig really hard" session from exploding context — a concern that also
 motivated batching (see previous section).
 
@@ -357,34 +357,31 @@ candidates at all.
 - On demand via `memory_maintain` / `/lazymemory maintain`.
 
 It is bounded by `maintenanceReportLimit` (100) on the report size. The
-`agent/turn-stopping` throttle was designed here and then dropped:
+`agent/turn-stopping` throttle designed here was dropped: maintenance runs only
+on store open and on demand, never on a turn boundary. The former
 `maintenanceOnTurnEnd`, `maintenanceIntervalTurns` and `maintenanceAutoApply`
-are still accepted so old configs keep loading, but they are deprecated no-ops
-and no maintenance pass runs itself on a turn boundary.
+keys were removed from the shipped schema in the settings clean-up.
 
 ### Safe by default
 
 **Report-only.** The routine produces a maintenance report (counts + sampled
 ids per category); it never deletes or relinks automatically by default.
-`maintenanceAutoApply` (default `false`) would opt into repairs, and even then
-deletions should require an explicit allow-list from the human/model — this
+Repairs are never applied automatically, and deletions should require an
+explicit allow-list from the human/model — this
 keeps the "no history rewrite, never lose data silently" guarantee. Broken-chain
 stitching is a repair; orphan deletion is a separate, higher-bar action.
 
 ### Tools & config additions
 
-- `memory_maintain({apply?: boolean, fixChains?: boolean})` → bounded report
-  (and, only when `apply` is true, the approved repairs).
+- `memory_maintain()` → bounded report. The tool is read-only; the `apply` /
+  `fixChains` arguments discussed here were never shipped.
 - `/lazymemory maintain` for the human surface.
-- Config: `maintenanceOnLoad: true`, `maintenanceOnTurnEnd: false`,
-  `maintenanceIntervalTurns: 10`, `orphanMinAgeMs` 604800000 (7 days),
+- Config: `maintenanceOnLoad: true`, `orphanMinAgeMs` 604800000 (7 days),
   `orphanImportanceThreshold: 2`, `pruneCandidateMissThreshold: 3`,
-  `pruneCandidateImportanceMax: 0`, `maintenanceAutoApply: false`,
-  `maintenanceReportLimit: 100` (all non-volatile except the report limit —
-  they define store policy, not a live knob). `maintenanceOnTurnEnd`,
-  `maintenanceIntervalTurns` and `maintenanceAutoApply` are accepted but
-  deprecated: the report is recomputed on open and on demand, and repairs are
-  never automatic.
+  `pruneCandidateImportanceMax: 0`, `maintenanceReportLimit: 100` (all
+  non-volatile except the report limit — they define store policy, not a live
+  knob). The report is recomputed on open and on demand; repairs are never
+  automatic.
 
 ## Batching: more than one memory per turn
 
@@ -616,20 +613,23 @@ This section records the *intent* behind the groups, not the values.
   `searchLimit`, `tagMinLength`, `autoLinkTurns`.
 - Batching: `batchStrategy` (only `step`), `batchMaxPerTurn`, `batchMinChars`,
   `batchStepsPerNode`.
-- Distillation: `distillMode` (`rules` default, `hybrid`, `model`) and
-  `distillRuleMinChars`.
+- LLM calls: distillation's `distillMode` (`rules` default, `hybrid`, `model`),
+  `distillRuleMinChars`, `provider`, `model`, `maxOutputTokens`, `timeoutMs`,
+  and compaction's `compactFallbackToModel`, `compactSummaryMinNodes`,
+  `compactSummaryMinChars`, `compactSummaryMaxChars`. The settings page shows
+  these together in one **LLM calls** group; compaction calls the host
+  summarizer and ignores the distillation route.
 - Gate and tiers: `tieringEnabled`, `activationDecay`, the `short*` tier
   budgets, the `archive*` demotion thresholds, the `reminder*` family,
   `budgetWindowSteps`, `lookupGateEnabled`, the `focus*` sets, the `max*` and
   `override*` budgets, and the trace knobs `trivialFloor`,
-  `trivialGiveupHops`, `fullScan*`, `traceFailureLimit`.
-- Local maintenance: `maintenanceOnLoad`, the deprecated
-  `maintenanceOnTurnEnd` / `maintenanceIntervalTurns` / `maintenanceAutoApply`,
-  `orphanMinAgeMs`, `orphanImportanceThreshold`, `pruneCandidateMissThreshold`,
+  `trivialGiveupHops`, `fullScanPredictedMin` / `fullScanDesireMin`,
+  `fullScanBudget`.
+- Local maintenance: `maintenanceOnLoad`, `orphanMinAgeMs`,
+  `orphanImportanceThreshold`, `pruneCandidateMissThreshold`,
   `pruneCandidateImportanceMax`, `maintenanceReportLimit`.
-- Soft compaction: `softCompaction`, `compactStoreRegion`,
-  `compactSummaryMinNodes`, `compactSummaryMinChars`, `compactFallbackToModel`,
-  the `compactOwnTrigger` threshold set, plus the legacy flat budgets
+- Soft compaction: `softCompaction`, `compactStoreRegion`, the
+  `compactOwnTrigger` threshold set, plus the legacy flat budgets
   `injectMaxTokens` / `memoryMaxTokens` / `maxActiveBlocks` (they now only
   size the `memory_status` estimate).
 

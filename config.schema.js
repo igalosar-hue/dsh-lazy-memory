@@ -61,8 +61,6 @@ export const Config = z.object({
     .description('Copy the home store permanent memories into a workspace store the first time it is created.'),
   workspaceGitignore: z.boolean().default(true)
     .description('Write `.gitignore` next to a workspace store so memory is not committed by accident.'),
-  distillPrompt: z.string().default('')
-    .description('Extra instruction appended to the distillation prompt.'),
   // Tiered memory + standalone compaction. Tiered is the only injection path;
   // the deterministic gate is on by default for new profiles.
   injectIndexMaxTokens: z.number().default(600).volatile()
@@ -100,12 +98,8 @@ export const Config = z.object({
     .description('Predicted-value bucket that qualifies a lookup for a full scan (0-3).'),
   fullScanDesireMin: z.number().min(0).max(3).step(1).default(3).volatile()
     .description('Desire bucket that qualifies a lookup for a full scan (0-3).'),
-  fullScanPageSize: z.number().default(50).volatile()
-    .description('Nodes examined per page of a full scan.'),
   fullScanBudget: z.number().default(500).volatile()
     .description('Maximum nodes a single full scan may examine.'),
-  traceFailureLimit: z.number().default(200).volatile()
-    .description('Number of trace-failure records retained.'),
   // Mechanical importance floor (non-LLM): the model may only raise above it.
   floorRecencyWindowMs: z.number().default(86400000)
     .description('A node accessed within this window gains one importance floor bucket.'),
@@ -117,12 +111,6 @@ export const Config = z.object({
   // automatically; clearing memory is always an explicit user/tool action.
   maintenanceOnLoad: z.boolean().default(true)
     .description('Print a cheap, read-only maintenance summary on load. Never deletes.'),
-  maintenanceOnTurnEnd: z.boolean().default(false)
-    .description('Deprecated no-op: automatic maintenance is read-only and only runs on load.'),
-  maintenanceIntervalTurns: z.number().default(10)
-    .description('Deprecated no-op: kept for config compatibility.'),
-  maintenanceAutoApply: z.boolean().default(false)
-    .description('Deprecated no-op: memory deletion is always an explicit manual action.'),
   maintenanceReportLimit: z.number().default(100).volatile()
     .description('Maximum ids listed in a maintenance report.'),
   orphanImportanceThreshold: z.number().min(0).max(3).step(1).default(2)
@@ -143,6 +131,8 @@ export const Config = z.object({
     .description('Fewest usable memory nodes before a model-free checkpoint is trusted; below this falls back to the LLM.'),
   compactSummaryMinChars: z.number().default(240).volatile()
     .description('Least abstract/body material before a model-free checkpoint is trusted.'),
+  compactSummaryMaxChars: z.number().default(3000).volatile()
+    .description('Character cap for the memory-native summary that replaces a compacted region.'),
   compactFallbackToModel: z.boolean().default(true).volatile()
     .description('Allow the shipped LLM summarizer when node material is too thin. '
       + 'Off means compaction stays deterministic even then: a thin node checkpoint replaces the region.'),

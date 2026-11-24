@@ -331,7 +331,11 @@ Invalid values fail the load with a message naming the key.
 | `injectIndexMaxTokens` | `600` | Index token ceiling |
 | `indexMaxNodes` | `40` | Maximum index lines |
 
-**Distillation and batching**
+**LLM calls (distillation and compaction)**
+
+Both paths are configured here. Distillation is the plugin's own `llm.stream()` call;
+compaction reuses the host's summarizer and never uses `provider` / `model`.
+
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -339,8 +343,12 @@ Invalid values fail the load with a message naming the key.
 | `distillDelegatedSessions` | `false` | Also distil subagent sessions |
 | `distillMode` | `'rules'` | `rules` | `hybrid` | `model` |
 | `distillRuleMinChars` | `80` | `hybrid` threshold below which the model is called |
-| `provider` / `model` | `''` | Empty follows the session route |
-| `maxOutputTokens` | `1200` | Distillation output budget |
+| `provider` / `model` | `''` | Distillation route; empty follows the session. **Not used by compaction** |
+| `maxOutputTokens` | `1200` | Output tokens for one distillation call |
+| `compactFallbackToModel` | `true` | Compaction: if node material fails the gate, call the host summarizer |
+| `compactSummaryMinNodes` | `2` | Compaction: minimum usable nodes before skipping the model |
+| `compactSummaryMinChars` | `240` | Compaction: minimum node characters before skipping the model |
+| `compactSummaryMaxChars` | `3000` | Compaction: character cap on the memory-native summary |
 | `minTurnChars` | `400` | Shorter turns are skipped |
 | `batchStrategy` | `'step'` | Only `step` exists |
 | `batchMaxPerTurn` | `8` | Nodes per turn |
@@ -393,8 +401,7 @@ Invalid values fail the load with a message naming the key.
 | `trivialFloor` | `1` | Bucket a target must beat to keep tracing |
 | `trivialGiveupHops` | `5` | Hops before a chain trace gives up |
 | `fullScanPredictedMin` / `fullScanDesireMin` | `3` / `3` | When `auto` picks `full` |
-| `fullScanPageSize` / `fullScanBudget` | `50` / `500` | Scan paging and ceiling |
-| `traceFailureLimit` | `200` | Retained trace failures |
+| `fullScanBudget` | `500` | Maximum nodes a full scan may examine |
 | `maintenanceReportLimit` | `100` | Report line cap |
 
 **Soft compaction**
@@ -403,9 +410,6 @@ Invalid values fail the load with a message naming the key.
 | --- | --- | --- |
 | `softCompaction` | `false` | Install the `summarize()` replacement |
 | `compactStoreRegion` | `true` | Persist the discarded region as a node |
-| `compactSummaryMinNodes` | `2` | Trust gate: minimum usable nodes |
-| `compactSummaryMinChars` | `240` | Trust gate: minimum node characters |
-| `compactFallbackToModel` | `true` | If the node summary fails the trust gate, call the model |
 | `compactOwnTrigger` | `true` | Also supply the compaction engine's pressure policy |
 | `compactThresholdRatio` | `0.6` | Threshold as a fraction of the window |
 | `compactThresholdTokens` | `0` | Absolute cap on that threshold; `0` disables the cap |
@@ -428,14 +432,10 @@ Invalid values fail the load with a message naming the key.
 | `memoryDir` | `'.dsh-memory'` | Workspace memory folder name |
 | `workspaceMigrate` | `true` | One-time copy of permanent memories into a workspace store |
 | `workspaceGitignore` | `true` | Write `*` into the workspace memory `.gitignore` |
-| `distillPrompt` | `''` | Extra distillation instructions |
 | `floorRecencyWindowMs` | `86400000` | Recency floor window |
 | `floorRefThreshold` | `1` | Incoming-reference floor gate |
 | `floorInjectThreshold` | `2` | Re-injection floor gate |
 | `maintenanceOnLoad` | `true` | Log a read-only report at load |
-| `maintenanceOnTurnEnd` | `false` | **Deprecated no-op** |
-| `maintenanceIntervalTurns` | `10` | **Deprecated no-op** |
-| `maintenanceAutoApply` | `false` | **Deprecated no-op** |
 | `orphanImportanceThreshold` | `2` | Importance at or above which an orphan is protected |
 | `pruneCandidateImportanceMax` | `0` | Prune-candidate ceiling |
 | `pruneCandidateMissThreshold` | `3` | Misses required to be a candidate |
@@ -520,7 +520,8 @@ When a region is summarized, the plugin tries to build the summary from memory n
 first. A region below `MIN_SHRINKABLE_REGION` is skipped, because replacing it would not
 be strictly cheaper. The node summary must clear a trust gate
 (`compactSummaryMinNodes` 2 usable nodes, `compactSummaryMinChars` 240 characters)
-before it is used.
+before it is used. Its size is capped by `compactSummaryMaxChars` (3000), which is wired
+into the patch; engine-side shrinking may lower the budget for a small region.
 
 If the node summary fails the gate, `compactFallbackToModel` decides what happens:
 
@@ -591,8 +592,6 @@ compaction flag — `softCompaction` plus the `compact*` family is the whole sur
 - `memory_maintain` is read-only. Its report text still suggests
   `memory_maintain({ apply: true })`; no `apply` argument is implemented, and nothing is
   auto-repaired.
-- `maintenanceOnTurnEnd`, `maintenanceIntervalTurns` and `maintenanceAutoApply` are
-  accepted but ignored. Maintenance is manual plus the read-only on-load report.
 - In tiered mode, `memory_swap` and the flat block/memory budgets are bookkeeping: they
   do not change what the model sees.
 - Compaction depends on the host's compaction engine exposing `summarize()` on the

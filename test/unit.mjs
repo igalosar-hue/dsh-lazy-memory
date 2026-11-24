@@ -349,7 +349,7 @@ await test('the storage unit name satisfies the host unit-name rule', () => {
   assert.match(declared[1], /^[a-z][a-z0-9_]*$/)
 })
 
-await test('validateConfig defaults, rejects half a route, and rejects skewed budgets', () => {
+await test('validateConfig defaults and rejects bad routes and storage settings', () => {
   const defaults = validateConfig({})
   assert.equal(defaults.enabled, true)
   assert.equal(defaults.injectMaxTokens, 800)
@@ -357,7 +357,8 @@ await test('validateConfig defaults, rejects half a route, and rejects skewed bu
   assert.equal(defaults.memoryScope, 'home')
   assert.equal(defaults.memoryDir, '.dsh-memory')
   assert.throws(() => validateConfig({ provider: 'p' }), /set together/)
-  assert.throws(() => validateConfig({ maxOutputTokens: 20000, injectMaxTokens: 100 }), /far above/)
+  // The old maxOutputTokens/injectMaxTokens cross-check was removed: injection
+  // no longer renders blocks, so the two budgets are independent.
   assert.throws(() => validateConfig({ memoryScope: 'cloud' }), /memoryScope/)
   assert.throws(() => validateConfig({ memoryDir: '  ' }), /memoryDir/)
   const pinned = validateConfig({ provider: 'p', model: 'm', injectMaxTokens: 2000 })

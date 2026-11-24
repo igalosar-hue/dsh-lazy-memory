@@ -216,6 +216,7 @@ export async function apply(ctx, rawConfig) {
       },
       minNodes() { return settings.compactSummaryMinNodes },
       minChars() { return settings.compactSummaryMinChars },
+      summaryMaxChars() { return settings.compactSummaryMaxChars },
       // Own trigger: return the config fragment to swap in, or undefined to let
       // compaction-basic keep its own threshold policy. The absolute token cap
       // is folded into the ratio using the routed model's context window, so

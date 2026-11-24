@@ -154,15 +154,15 @@ check('the page view renders every field and a save control', () => {
     form: { state: readyState, mutate: async () => true },
   }))
   const text = tree.text.join(' ')
-  for (const label of ['蒸馏', '上下文注入', '蒸馏路由', '记忆块 token 预算', '永久记忆 token 预算', '保存']) {
+  for (const label of ['LLM 调用', '上下文注入（仅用于旧版估算）', '蒸馏输出 token 预算', '压缩摘要字符上限', '记忆块 token 预算', '永久记忆 token 预算', '保存']) {
     assert(text.includes(label), `page was missing "${label}"`)
   }
   const aria = tree.props.filter((props) => typeof props['aria-label'] === 'string').map((props) => props['aria-label'])
   // One control per FIELDS row plus the save control. Dropping a row (or
   // rendering it without an aria-label) lowers this number.
-  assert(aria.length === 55, `expected 55 labelled controls, got ${aria.length}`)
+  assert(aria.length === 56, `expected 56 labelled controls, got ${aria.length}`)
   assert(new Set(aria).size === aria.length, 'every control has a distinct label')
-  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '免模型摘要的最少节点数', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '每步召回/追溯次数', '提醒周期（步）']) {
+  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '压缩：跳过模型所需的最少节点数', '压缩摘要字符上限', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '每步召回/追溯次数', '提醒周期（步）']) {
     assert(text.includes(label), `page was missing tiered label "${label}"`)
   }
 })

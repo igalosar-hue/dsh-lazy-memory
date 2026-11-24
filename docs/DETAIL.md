@@ -184,8 +184,10 @@ compacts the raw session log, untouched. Soft compaction (`softCompaction`,
 opt-in) is the only seam that touches the built-in engine at all: it wraps
 `summarize()` so the discarded region is persisted and the replacement
 checkpoint is built from memory nodes. With `compactFallbackToModel: false` the
-patch never falls back to the LLM, not even when node material is thin. No
-dependency on `dsh-compaction-tower`.
+patch never falls back to the LLM, not even when node material is thin. The
+node summary's character cap is `compactSummaryMaxChars` (3000), wired into the
+patch; previously it was a hardcoded literal. No dependency on
+`dsh-compaction-tower`.
 
 The checkpoint is a real summary, not a pointer list: each ranked node renders an
 addressable heading plus a bounded slice of its distilled body, so the model does
