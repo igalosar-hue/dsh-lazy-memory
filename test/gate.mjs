@@ -8,7 +8,7 @@ import {
   activationScore, rankByActivation, planShortDemotion, planArchiving,
   overlapScore, planReminder, buildFocusSet,
 } from '../lib/activation.js'
-import { guardLookup } from '../lib/gate.js'
+import { guardLookup, planExtensions, newGuardState } from '../lib/gate.js'
 import { createGate } from '../lib/gate.js'
 import { normalizeNode, visibleInSpace, spaceIdFor, NODE_SCHEMA_VERSION } from '../lib/nodes.js'
 import { exportDocument, normalizeDocument, adoptSpace, applyDocument } from '../lib/portability.js'
@@ -309,6 +309,87 @@ await test('export/adopt/import moves memory without rewriting record ids', asyn
 await test('normalizeDocument rejects a foreign unit', () => {
   assert.throws(() => normalizeDocument({ unit: { name: 'other', version: 1 } }), /not lazy_memory/)
   assert.throws(() => normalizeDocument({ unit: { name: 'lazy_memory', version: 9 } }), /unsupported unit version/)
+})
+
+// ---- explicit, capped budget extensions -----------------------------------
+const EXT_CFG = {
+  lookupGateEnabled: true,
+  extensionEnabled: true,
+  extensionMinNeighborValue: 2,
+  extensionMinNeighbors: 1,
+  extensionMaxPerStep: 1,
+  extensionBodyTokens: 1000,
+  maxRecallsPerStep: 1,
+  maxBodyTokensPerStep: 100,
+  recallMaxChars: 400,
+  overrideBudgetPerWindow: 2,
+  budgetWindowSteps: 8,
+}
+
+const highNode = (id, importance, links = {}) => node({ id, importance, links })
+const extNodes = [
+  highNode('n00001', 1, { child: ['n00002'] }),
+  highNode('n00002', 3),
+  highNode('n00003', 0), // no link from n00001, so no incoming-reference floor
+]
+
+await test('planExtensions maps only nodes with high-value neighbours', () => {
+  const map = planExtensions({ nodes: extNodes, cfg: EXT_CFG, now: NOW })
+  assert.deepEqual(map.get('n00001'), ['n00002'])
+  assert.equal(map.has('n00002'), false)
+  assert.equal(map.has('n00003'), false)
+})
+
+await test('planExtensions is empty when the feature is off or no high-value neighbours', () => {
+  assert.equal(planExtensions({ nodes: extNodes, cfg: { ...EXT_CFG, extensionEnabled: false } }).size, 0)
+  assert.equal(planExtensions({ nodes: [highNode('a', 1), highNode('b', 1)], cfg: EXT_CFG }).size, 0)
+})
+
+await test('explicit extend relaxes only recall/body budgets when neighbours qualify', () => {
+  const state = newGuardState()
+  state.step = 0
+  state.recalls = 1 // ordinary budget already exhausted
+  state.bodyTokens = 100
+  state.extensionEligible = planExtensions({ nodes: extNodes, cfg: EXT_CFG, now: NOW })
+  const focus = new Set(['n00001'])
+  // Without extend it is denied.
+  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00001', depth: 'value' }, focus, cfg: EXT_CFG }) ?? '', /recall budget exhausted/)
+  // With extend, the extra allowance admits it.
+  assert.equal(guardLookup({ state, name: 'memory_recall', args: { id: 'n00001', depth: 'value', extend: true }, focus, cfg: EXT_CFG }), undefined)
+  assert.equal(state.extensions, 1)
+})
+
+await test('extend is denied when disabled, over cap, or without high-value unvisited neighbours', () => {
+  const mk = () => {
+    const s = newGuardState()
+    s.step = 0
+    s.recalls = 1
+    s.bodyTokens = 100
+    s.extensionEligible = planExtensions({ nodes: extNodes, cfg: EXT_CFG, now: NOW })
+    return s
+  }
+  const focus = new Set(['n00001'])
+  assert.match(guardLookup({ state: mk(), name: 'memory_recall', args: { id: 'n00001', extend: true }, focus, cfg: { ...EXT_CFG, extensionEnabled: false } }) ?? '', /extensions are disabled/)
+  const capped = mk()
+  capped.extensions = 1
+  assert.match(guardLookup({ state: capped, name: 'memory_recall', args: { id: 'n00001', extend: true }, focus, cfg: EXT_CFG }) ?? '', /extension budget exhausted/)
+  const noNeighbours = mk()
+  noNeighbours.extensionEligible = new Map([['n00001', ['n00002']]])
+  noNeighbours.seenIds.add('n00002')
+  assert.match(guardLookup({ state: noNeighbours, name: 'memory_recall', args: { id: 'n00001', extend: true }, focus, cfg: EXT_CFG }) ?? '', /unvisited high-value neighbour/)
+})
+
+await test('extend never bypasses focus, override, or trace budgets', () => {
+  const state = newGuardState()
+  state.step = 0
+  state.recalls = 1
+  state.bodyTokens = 100
+  state.extensionEligible = planExtensions({ nodes: extNodes, cfg: EXT_CFG, now: NOW })
+  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00009', extend: true }, focus: new Set(), cfg: EXT_CFG }) ?? '', /outside this step's focus/)
+  const traceState = newGuardState()
+  traceState.step = 0
+  traceState.recalls = 1
+  assert.match(guardLookup({ state: traceState, name: 'memory_trace', args: { desire: 3, extend: true }, focus: new Set(), cfg: { ...EXT_CFG, maxTraceNodesPerWindow: 1 } }) ?? '', /trace-node budget exhausted/)
 })
 
 console.log(`\n${passed} checks passed`)

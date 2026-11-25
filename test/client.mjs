@@ -160,9 +160,9 @@ check('the page view renders every field and a save control', () => {
   const aria = tree.props.filter((props) => typeof props['aria-label'] === 'string').map((props) => props['aria-label'])
   // One control per FIELDS row plus the save control. Dropping a row (or
   // rendering it without an aria-label) lowers this number.
-  assert(aria.length === 72, `expected 72 labelled controls, got ${aria.length}`)
+  assert(aria.length === 77, `expected 77 labelled controls, got ${aria.length}`)
   assert(new Set(aria).size === aria.length, 'every control has a distinct label')
-  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '压缩：跳过模型所需的最少节点数', '压缩摘要字符上限', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '按会话分配短期预算', '共享索引：其他会话节点上限', '冷启动：本会话节点上限', '成熟：本会话节点阈值', '冷启动：其他会话上限', '成熟：其他会话上限', '陈旧会话年龄（毫秒）', '每步召回/追溯次数', '提醒周期（步）', '每存储保留的块数', '启用节点过期清理（GC）', 'GC 试运行', 'GC 价值上限', 'GC 单次上限']) {
+  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '压缩：跳过模型所需的最少节点数', '压缩摘要字符上限', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '按会话分配短期预算', '共享索引：其他会话节点上限', '冷启动：本会话节点上限', '成熟：本会话节点阈值', '冷启动：其他会话上限', '成熟：其他会话上限', '陈旧会话年龄（毫秒）', '每步召回/追溯次数', '提醒周期（步）', '每存储保留的块数', '启用节点过期清理（GC）', 'GC 试运行', 'GC 价值上限', 'GC 单次上限', '启用预算扩展', '扩展：邻居价值门槛', '扩展：邻居数量', '扩展：每步上限', '扩展：正文 token']) {
     assert(text.includes(label), `page was missing tiered label "${label}"`)
   }
 })

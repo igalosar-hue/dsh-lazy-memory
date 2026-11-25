@@ -231,4 +231,14 @@ export const Config = z.object({
     .description('Maximum body tokens a model may load in one step.'),
   overrideBudgetPerWindow: z.number().default(2).volatile()
     .description('Out-of-focus recalls allowed within the sliding step window with an explicit reason.'),
+  extensionEnabled: z.boolean().default(false).volatile()
+    .description('Allow explicit, hard-capped budget extensions when a node has high-value unvisited neighbours.'),
+  extensionMinNeighborValue: z.number().min(0).max(3).step(1).default(2).volatile()
+    .description('Minimum effective value a neighbour must have to justify an extension (0-3).'),
+  extensionMinNeighbors: z.number().min(1).default(1).volatile()
+    .description('How many qualifying high-value unvisited neighbours a node needs.'),
+  extensionMaxPerStep: z.number().min(1).default(1).volatile()
+    .description('Hard cap on budget extensions granted per step.'),
+  extensionBodyTokens: z.number().min(100).default(1000).volatile()
+    .description('Extra body-token allowance granted by one extension.'),
 })

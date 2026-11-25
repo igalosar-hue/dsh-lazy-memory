@@ -439,6 +439,9 @@ compaction reuses the host's summarizer and never uses `provider` / `model`.
 | `maxTraceNodesPerWindow` | `8` | Trace visits per window |
 | `budgetWindowSteps` | `8` | Window length for trace and override budgets |
 | `overrideBudgetPerWindow` | `2` | Paid overrides per window |
+| `extensionEnabled` | `false` | Allow explicit, capped budget extensions on `memory_recall` |
+| `extensionMinNeighborValue` / `extensionMinNeighbors` | `2` / `1` | When a node fronts enough high-value unvisited neighbours |
+| `extensionMaxPerStep` / `extensionBodyTokens` | `1` / `1000` | Hard cap and extra tokens per extension |
 | `shortMaxNodes` / `shortMaxTokens` | `8` / `4000` | Demotion bounds |
 | `shortMinNodes` | `1` | Never demote below this many short nodes |
 | `archiveAfterMs` | `2592000000` | 30 days |
