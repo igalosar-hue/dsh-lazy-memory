@@ -12,7 +12,7 @@ import {
 import {
   buildIndex, buildIndexMessage, buildReminderMessage, indexLine, rankNodes, renderRecall, searchNodes,
   decideTrace, chooseMode, decayDesire, renderEmptyIndexText, shouldBumpInjection,
-  injectionFingerprint, indexDecision,
+  injectionFingerprint, indexDecision, externalCapFor,
 } from '../lib/tiered.js'
 import {
   rootsOf, reachableFromRoots, analyze, renderMaintenanceReport,
@@ -159,6 +159,43 @@ await test('index is self-first with a bounded, stable external slot', () => {
   // the stability that prevents step-to-step index re-emission.
   const again = buildIndex({ sessionId: 'self', nodes, maxTokens: 4000, maxNodes: 20, externalMaxNodes: 2, externalMaxRatio: 0.15 })
   assert.deepEqual(again.ids.filter(id => id.startsWith('x')), external)
+})
+
+await test('externalCapFor favours workspace memory on cold start and drops it when mature', () => {
+  const base = { maxNodes: 40, externalMaxNodes: 4, externalMaxRatio: 0.15 }
+  const cold = externalCapFor({ ...base, ownCount: 0 })
+  const steady = externalCapFor({ ...base, ownCount: 6 })
+  const mature = externalCapFor({ ...base, ownCount: 20 })
+  assert.equal(cold.regime, 'cold')
+  assert.equal(steady.regime, 'steady')
+  assert.equal(mature.regime, 'mature')
+  // Cold session: workspace memory may outnumber own nodes (cap 20 of 40).
+  assert.ok(cold.cap >= 20)
+  // Steady session: tapering between the normal slot and zero.
+  assert.ok(steady.cap > 0 && steady.cap <= 4, `steady cap was ${steady.cap}`)
+  // Mature session: no reservation at all.
+  assert.equal(mature.cap, 0)
+  // Monotone non-increasing: adding own nodes never increases the external cap.
+  let previous = Infinity
+  for (let own = 0; own <= 20; own += 1) {
+    const cap = externalCapFor({ ...base, ownCount: own }).cap
+    assert.ok(cap <= previous, `cap grew at own=${own}: ${previous} -> ${cap}`)
+    previous = cap
+  }
+})
+
+await test('buildIndex uses the maturity curve when supplied', () => {
+  const own = Array.from({ length: 1 }, (_, i) => node(`o${i}`, { sessionId: 'self', importance: 1, createdAt: 1000 + i }))
+  const other = Array.from({ length: 15 }, (_, i) => node(`x${i}`, { sessionId: 'other', importance: 2, createdAt: 2000 + i }))
+  const maturity = { coldOwnMax: 3, matureOwnMin: 12, coldMaxNodes: 20, coldRatio: 1, matureMaxNodes: 0 }
+  const cold = buildIndex({ sessionId: 'self', nodes: [...own, ...other], maxTokens: 6000, maxNodes: 40, externalMaxNodes: 4, externalMaxRatio: 0.15, maturity })
+  const coldExternal = cold.ids.filter(id => id.startsWith('x')).length
+  assert.equal(cold.regime, 'cold')
+  assert.ok(coldExternal > 1, `cold index only used ${coldExternal} external nodes`)
+  const manyOwn = Array.from({ length: 14 }, (_, i) => node(`m${i}`, { sessionId: 'self', importance: 1, createdAt: 3000 + i }))
+  const mature = buildIndex({ sessionId: 'self', nodes: [...own, ...manyOwn, ...other], maxTokens: 6000, maxNodes: 40, externalMaxNodes: 4, externalMaxRatio: 0.15, maturity })
+  assert.equal(mature.regime, 'mature')
+  assert.equal(mature.ids.filter(id => id.startsWith('x')).length, 0)
 })
 
 await test('permanent and no-session nodes are global in every session view', () => {

@@ -170,7 +170,17 @@ export const Config = z.object({
   indexExternalMaxNodes: z.number().default(4).volatile()
     .description('Maximum other-session nodes reserved in each session\'s index.'),
   indexExternalMaxRatio: z.number().default(0.15).volatile()
-    .description('Fraction of the index budget reserved for other-session nodes.'),
+    .description('Fraction of the index budget reserved for other-session nodes in a steady session.'),
+  indexColdOwnMax: z.number().default(3).volatile()
+    .description('Own-node count at or below which the index is cold and favours workspace memory.'),
+  indexMatureOwnMin: z.number().default(12).volatile()
+    .description('Own-node count at or above which the index is mature and drops external memory.'),
+  indexColdMaxNodes: z.number().default(20).volatile()
+    .description('Maximum other-session nodes on a cold start.'),
+  indexColdMaxRatio: z.number().default(1).volatile()
+    .description('Fraction of the index budget other-session nodes may use on a cold start.'),
+  indexMatureMaxNodes: z.number().default(0).volatile()
+    .description('Other-session nodes reserved once the session is mature (0 disables the slot).'),
   sessionSeenMax: z.number().default(500).volatile()
     .description('Maximum session last-seen records kept for scope-aware maintenance.'),
   sessionGcUnseenMs: z.number().default(2592000000).volatile()

@@ -690,6 +690,13 @@ export async function apply(ctx, rawConfig) {
       config: settings,
       externalMaxNodes: settings.indexExternalMaxNodes,
       externalMaxRatio: settings.indexExternalMaxRatio,
+      maturity: {
+        coldOwnMax: settings.indexColdOwnMax,
+        matureOwnMin: settings.indexMatureOwnMin,
+        coldMaxNodes: settings.indexColdMaxNodes,
+        coldRatio: settings.indexColdMaxRatio,
+        matureMaxNodes: settings.indexMatureMaxNodes,
+      },
     })
     const previous = injectionState.get(sessionId)
     const messages = []
@@ -909,6 +916,13 @@ export async function apply(ctx, rawConfig) {
         config: settings,
         externalMaxNodes: settings.indexExternalMaxNodes,
         externalMaxRatio: settings.indexExternalMaxRatio,
+        maturity: {
+          coldOwnMax: settings.indexColdOwnMax,
+          matureOwnMin: settings.indexMatureOwnMin,
+          coldMaxNodes: settings.indexColdMaxNodes,
+          coldRatio: settings.indexColdMaxRatio,
+          matureMaxNodes: settings.indexMatureMaxNodes,
+        },
       })
       return { kind: 'success', text: built.ids.length === 0 ? renderEmptyIndexText(sessionId) : built.text }
     }

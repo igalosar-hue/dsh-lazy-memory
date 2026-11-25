@@ -46,7 +46,17 @@ const TEXT = {
     indexExternalMaxNodes: 'Shared index: other-session node cap',
     indexExternalMaxNodesHint: 'Maximum nodes from other sessions reserved in this session\'s index.',
     indexExternalMaxRatio: 'Shared index: other-session share',
-    indexExternalMaxRatioHint: 'Fraction of the index budget reserved for other sessions (0-1).',
+    indexExternalMaxRatioHint: 'Fraction of the index budget reserved for other sessions (0-1) in a steady session.',
+    indexColdOwnMax: 'Cold start: own-node limit',
+    indexColdOwnMaxHint: 'At or below this many own nodes, the session is cold and favours workspace memory.',
+    indexMatureOwnMin: 'Mature: own-node threshold',
+    indexMatureOwnMinHint: 'At or above this many own nodes, other-session memory is dropped from the index.',
+    indexColdMaxNodes: 'Cold start: other-session cap',
+    indexColdMaxNodesHint: 'Maximum other-session nodes allowed on a cold start.',
+    indexColdMaxRatio: 'Cold start: other-session share',
+    indexColdMaxRatioHint: 'Fraction of the index budget other sessions may use on a cold start (0-1).',
+    indexMatureMaxNodes: 'Mature: other-session cap',
+    indexMatureMaxNodesHint: 'Other-session nodes reserved once mature; 0 means none.',
     sessionGcUnseenMs: 'Stale-session age (ms)',
     sessionGcUnseenMsHint: 'Age after an unseen session\'s scoped nodes are reported as GC candidates.',
     archiveAfterMs: 'Archive age (ms)',
@@ -170,6 +180,10 @@ const TEXT = {
     viewOverview: 'Overview',
     viewNodes: '{count} nodes · {blocks} blocks · {pinned} pinned',
     viewIndexLine: 'index {lines}/{maxNodes} lines · {tokens}/{maxTokens} tokens · {hidden} hidden',
+    viewRegimeCold: 'cold start',
+    viewRegimeSteady: 'steady',
+    viewRegimeMature: 'mature',
+    viewRegimeLine: 'workspace share: {regime} · cap {cap}',
     viewBudgets: 'focus {focus} ids · recalls {recalls}/{max} in window · step {step}',
     viewTable: 'Memory nodes',
     viewColId: 'ID',
@@ -243,7 +257,17 @@ const TEXT = {
     indexExternalMaxNodes: '共享索引：其他会话节点上限',
     indexExternalMaxNodesHint: '本会话索引中为其他会话节点保留的最大数量。',
     indexExternalMaxRatio: '共享索引：其他会话占比',
-    indexExternalMaxRatioHint: '索引预算中分配给其他会话的比例（0-1）。',
+    indexExternalMaxRatioHint: '稳定会话中索引预算分配给其他会话的比例（0-1）。',
+    indexColdOwnMax: '冷启动：本会话节点上限',
+    indexColdOwnMaxHint: '本会话节点数小于等于此值时视为冷启动，索引优先使用工作区记忆。',
+    indexMatureOwnMin: '成熟：本会话节点阈值',
+    indexMatureOwnMinHint: '本会话节点数大于等于此值时视为成熟，索引不再保留其他会话记忆。',
+    indexColdMaxNodes: '冷启动：其他会话上限',
+    indexColdMaxNodesHint: '冷启动允许的其他会话节点最大数量。',
+    indexColdMaxRatio: '冷启动：其他会话占比',
+    indexColdMaxRatioHint: '冷启动时其他会话可使用的索引预算比例（0-1）。',
+    indexMatureMaxNodes: '成熟：其他会话上限',
+    indexMatureMaxNodesHint: '成熟后保留的其他会话节点数；0 表示不保留。',
     sessionGcUnseenMs: '陈旧会话年龄（毫秒）',
     sessionGcUnseenMsHint: '会话多久未见后，其作用域节点被报告为 GC 候选。',
     archiveAfterMs: '归档年龄（毫秒）',
@@ -367,6 +391,10 @@ const TEXT = {
     viewOverview: '概览',
     viewNodes: '{count} 个节点 · {blocks} 个块 · {pinned} 个置顶',
     viewIndexLine: '索引 {lines}/{maxNodes} 行 · {tokens}/{maxTokens} tokens · 隐藏 {hidden}',
+    viewRegimeCold: '冷启动',
+    viewRegimeSteady: '稳定',
+    viewRegimeMature: '成熟',
+    viewRegimeLine: '工作区共享：{regime} · 上限 {cap}',
     viewBudgets: '焦点 {focus} 个 · 本窗口召回 {recalls}/{max} · 步 {step}',
     viewTable: '记忆节点',
     viewColId: 'ID',
@@ -459,6 +487,11 @@ const FIELDS = [
   { group: 'groupGate', key: 'shortBudgetPerOwner', kind: 'boolean' },
   { group: 'groupGate', key: 'indexExternalMaxNodes', kind: 'number' },
   { group: 'groupGate', key: 'indexExternalMaxRatio', kind: 'number', step: 0.05, min: 0, max: 1 },
+  { group: 'groupGate', key: 'indexColdOwnMax', kind: 'number', min: 0, step: 1 },
+  { group: 'groupGate', key: 'indexMatureOwnMin', kind: 'number', min: 1, step: 1 },
+  { group: 'groupGate', key: 'indexColdMaxNodes', kind: 'number', min: 0, step: 1 },
+  { group: 'groupGate', key: 'indexColdMaxRatio', kind: 'number', step: 0.05, min: 0, max: 1 },
+  { group: 'groupGate', key: 'indexMatureMaxNodes', kind: 'number', min: 0, step: 1 },
   { group: 'groupGate', key: 'sessionGcUnseenMs', kind: 'number' },
   { group: 'groupGate', key: 'archiveAfterMs', kind: 'number' },
   { group: 'groupGate', key: 'archiveActivationMax', kind: 'number', step: 0.05, min: 0, max: 1 },
@@ -793,6 +826,12 @@ function modeLabel(t, mode) {
   return TEXT.en[key] !== undefined ? t(key) : String(mode ?? '—')
 }
 
+/** Localized maturity-regime label with a raw fallback. */
+function regimeLabel(t, regime) {
+  const key = `viewRegime${String(regime ?? '').charAt(0).toUpperCase()}${String(regime ?? '').slice(1)}`
+  return TEXT.en[key] !== undefined ? t(key) : String(regime ?? '—')
+}
+
 /** Render one tier bar segment. */
 function TierBar({ t, tiers, total }) {
   const h = React.createElement
@@ -838,6 +877,10 @@ function OverviewCard({ t, state }) {
       tokens: state.index?.tokens ?? 0,
       maxTokens: state.settings?.indexMaxTokens ?? 0,
       hidden: state.index?.hidden ?? 0,
+    })),
+    h('div', { className: 'lm-hint' }, t('viewRegimeLine', {
+      regime: regimeLabel(t, state.index?.regime),
+      cap: state.index?.externalCap ?? 0,
     })),
     h('div', { className: 'lm-hint' }, t('viewBudgets', {
       focus: state.budgets?.focusIds ?? 0,

@@ -112,8 +112,27 @@ other's findings without a neighbour's new memory pushing local hot nodes out:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `indexExternalMaxNodes` | `4` | Max other-session nodes in the index |
-| `indexExternalMaxRatio` | `0.15` | Share of `indexMaxNodes` reserved for them |
+| `indexExternalMaxNodes` | `4` | Max other-session nodes in the index (steady sessions) |
+| `indexExternalMaxRatio` | `0.15` | Share of `indexMaxNodes` reserved for them (steady sessions) |
+
+**Maturity-aware external slot.** The reserved space is not fixed — it adapts to
+how much memory the current session has built:
+
+| Regime | Condition (own indexable nodes) | External budget |
+| --- | --- | --- |
+| `cold` | `0` … `indexColdOwnMax` (default 3) | up to `indexColdMaxNodes` / `indexColdMaxRatio` (default 20 / 1.0) — workspace memory may outnumber own nodes |
+| `steady` | between cold and mature | linearly tapers from the normal cap to `indexMatureMaxNodes` |
+| `mature` | `>= indexMatureOwnMin` (default 12) | `indexMatureMaxNodes` (default 0) — no reservation, so stale neighbour memory cannot clog the index |
+
+Rationale: on a cold start in a shared workspace the session has almost no memory
+of its own, so neighbour memory is the only workspace knowledge available and
+should dominate; once the session is far along, neighbour memory is likely stale
+and unchangeable by this session, so reserving space for it wastes the budget.
+The curve is monotone non-increasing in own-node count, so archiving a node can
+never make a mature session reserve *more* external space. The current regime and
+cap are shown in the GUI's Overview card and returned by `buildIndex()` as
+`regime`/`externalCap` (read-only diagnostics; injection dedup still uses
+`contentHash`).
 
 External nodes are selected by a stable id tiebreak, never by the current query, so
 the reserved slot does not churn every step. Deliberate cross-session reads use

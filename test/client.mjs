@@ -160,9 +160,9 @@ check('the page view renders every field and a save control', () => {
   const aria = tree.props.filter((props) => typeof props['aria-label'] === 'string').map((props) => props['aria-label'])
   // One control per FIELDS row plus the save control. Dropping a row (or
   // rendering it without an aria-label) lowers this number.
-  assert(aria.length === 60, `expected 60 labelled controls, got ${aria.length}`)
+  assert(aria.length === 65, `expected 65 labelled controls, got ${aria.length}`)
   assert(new Set(aria).size === aria.length, 'every control has a distinct label')
-  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '压缩：跳过模型所需的最少节点数', '压缩摘要字符上限', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '按会话分配短期预算', '共享索引：其他会话节点上限', '陈旧会话年龄（毫秒）', '每步召回/追溯次数', '提醒周期（步）']) {
+  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '压缩：跳过模型所需的最少节点数', '压缩摘要字符上限', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '按会话分配短期预算', '共享索引：其他会话节点上限', '冷启动：本会话节点上限', '成熟：本会话节点阈值', '冷启动：其他会话上限', '成熟：其他会话上限', '陈旧会话年龄（毫秒）', '每步召回/追溯次数', '提醒周期（步）']) {
     assert(text.includes(label), `page was missing tiered label "${label}"`)
   }
 })
@@ -184,7 +184,7 @@ check('the memory view renders loaded state across all cards', () => {
     totals: { nodes: 1, blocks: 1, pinned: 1, tokens: 10 },
     tiers: { short: 1, long: 0, archived: 0 },
     tierTokens: { short: 10, long: 0, archived: 0 },
-    index: { lines: 1, tokens: 10, hidden: 0, text: 'Tiered memory index for session s1' },
+    index: { lines: 1, tokens: 10, hidden: 0, text: 'Tiered memory index for session s1', regime: 'cold', externalCap: 20 },
     budgets: { focusIds: 1, recallsThisWindow: 0, maxRecallsPerStep: 2, step: 1 },
     nodes: [{
       id: 'n00001', tier: 'short', value: 2, importance: 2, pinned: true,
@@ -208,7 +208,7 @@ check('the memory view renders loaded state across all cards', () => {
   try {
     const tree = flatten(view.component({ sessionId: 's1' }))
     const text = tree.text.join(' ')
-    for (const label of ['概览', '维护检查', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite', '作用域', '本会话', '访问 3', '只读报告']) {
+    for (const label of ['概览', '维护检查', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite', '作用域', '本会话', '访问 3', '冷启动', '工作区共享', '只读报告']) {
       assert(text.includes(label), `loaded memory view was missing "${label}": ${text}`)
     }
   } finally {

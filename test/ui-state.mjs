@@ -153,6 +153,12 @@ test('node rows carry scope origin and external index markers', () => {
   assert.equal(typeof byId.n00009.external, 'boolean')
 })
 
+test('index snapshot carries the maturity regime and external cap', () => {
+  const state = build()
+  assert.equal(['cold', 'steady', 'mature'].includes(state.index.regime), true)
+  assert.equal(typeof state.index.externalCap, 'number')
+})
+
 test('maintenance report is passed through to the snapshot', () => {
   const report = { counts: { nodes: 3, orphans: 1, protectedOrphans: 1, pruneCandidates: 0, staleSessionNodes: 1, dangling: 0, cycles: 0 }, staleSessionNodes: ['n00003'] }
   const state = build({ maintenance: report })
