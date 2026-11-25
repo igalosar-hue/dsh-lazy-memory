@@ -52,7 +52,7 @@ loaded, in what order, and how much.
 | `agent/pre-step` `{ prepend: true }` | every step | tier maintenance → index build → deduped injection |
 | `ctx.tools` | load | registers the tiered and flat tool sets, installs the recall/trace guard |
 | `ctx.commands` | load | `/lazymemory` |
-| `ctx.webServer` | load | `GET /lazymemory/state` (read-only, used by the GUI) |
+| `ctx.webServer` | load | `GET /lazymemory/state` (snapshot) and `POST /lazymemory/action` (interactive maintenance), both used by the GUI |
 | `ctx.compaction` | compaction, opt-in | replaces `summarize()` on the live engine prototype |
 
 ### 1. Distillation
@@ -235,7 +235,16 @@ It also reports **stale-session nodes**: session-scoped memory whose owning sess
 has not been seen for `sessionGcUnseenMs` (default 30 days). Liveness is tracked by a
 bounded `sessionSeen` map in the store's global record (`sessionSeenMax`, default 500),
 updated on each pre-step. `scope: 'permanent'` (global) memory and pinned nodes are
-never flagged. The report never deletes anything; use `memory_forget` explicitly.
+never flagged. The report never deletes anything automatically; removal is always explicit.
+
+The **Memory GUI** (conversation view → Memory tab) shows this report alongside scope and
+index diagnostics. Selecting a node in the table enables interactive actions in the
+detail card: **Pin/Unpin** toggles the pinned flag, and **Delete** removes that node after
+a confirmation. These POST to `POST /lazymemory/action` and use the same visibility rule
+as the model-facing tools — a session can only act on nodes in its own space (plus
+permanent/global nodes), never another workspace session's memory. The HTTP route is
+authenticated through the connection service exactly like the state route. `swap` and
+`promote` actions are also available through the route for parity with the CLI.
 
 At load time `maintenanceOnLoad` (default true) logs the same report when there is
 something to say, and only the first three lines.

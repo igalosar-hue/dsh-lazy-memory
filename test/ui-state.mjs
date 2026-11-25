@@ -166,10 +166,10 @@ test('maintenance report is passed through to the snapshot', () => {
   assert.equal(build().maintenance, null)
 })
 
-test('the route is registered on an exact path and disposes cleanly', () => {
-  let route
+test('the routes are registered on exact paths and dispose cleanly', () => {
+  const routes = new Map()
   const ctx = {
-    webServer: { register(value) { route = value; return () => { route = undefined } } },
+    webServer: { register(value) { routes.set(value.path, value); return () => { routes.delete(value.path) } } },
     get() { return undefined },
     sessions: { list() { return [] } },
   }
@@ -177,10 +177,10 @@ test('the route is registered on an exact path and disposes cleanly', () => {
     config: () => ({}), storeFor: async () => ({}),
     gateState: () => ({}), directoryOf: () => '/work',
   })
-  assert.equal(route.kind, 'exact')
-  assert.equal(route.path, '/lazymemory/state')
+  assert.equal(routes.get('/lazymemory/state').kind, 'exact')
+  assert.equal(routes.get('/lazymemory/action').kind, 'exact')
   dispose()
-  assert.equal(route, undefined)
+  assert.equal(routes.size, 0)
 })
 
 /** Minimal mock response capturing status, headers and body. */
@@ -206,8 +206,9 @@ function routeFixture() {
     listBlocks: () => [],
   }
   const resolved = []
+  const routes = new Map()
   const ctx = {
-    webServer: { register(value) { route = value; return () => {} } },
+    webServer: { register(value) { routes.set(value.path, value); return () => {} } },
     // Fail closed unless a request explicitly carries authorization.
     get() { return { authorizeIndex: () => reqAuthorized } },
     sessions: { list() { return [sessionA, sessionB] } },
@@ -219,7 +220,7 @@ function routeFixture() {
     gateState: () => ({}),
     directoryOf: (session) => session.header.cwd,
   })
-  return { route, setAuthorized: (v) => { reqAuthorized = v }, resolved }
+  return { route: routes.get('/lazymemory/state'), setAuthorized: (v) => { reqAuthorized = v }, resolved }
 }
 
 // Handler tests are async; run them sequentially before the summary line.

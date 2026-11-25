@@ -204,7 +204,15 @@ const TEXT = {
     viewMaintenanceNone: 'No maintenance data available.',
     viewMaintenanceRun: 'Run check',
     viewMaintenanceCounts: 'nodes {nodes} · orphans {orphans} ({protected} protected) · prune {prune} · stale-session {stale} · dangling {dangling} · cycles {cycles}',
-    viewMaintenanceHint: 'Read-only report. Nothing is deleted; use memory_forget to remove nodes.',
+    viewMaintenanceHint: 'Audit report. Node actions are available in the detail card below.',
+    viewActions: 'Actions',
+    viewActionPin: 'Pin',
+    viewActionUnpin: 'Unpin',
+    viewActionForget: 'Delete',
+    viewActionConfirm: 'Delete {id}? This cannot be undone.',
+    viewActionDone: 'Done: {text}',
+    viewActionFailed: 'Action failed: {error}',
+    viewActionBusy: 'Working…',
     viewTierShort: 'short',
     viewTierLong: 'long',
     viewTierArchived: 'archived',
@@ -415,7 +423,15 @@ const TEXT = {
     viewMaintenanceNone: '暂无维护数据。',
     viewMaintenanceRun: '运行检查',
     viewMaintenanceCounts: '节点 {nodes} · 孤立 {orphans}（受保护 {protected}）· 可清理 {prune} · 陈旧会话 {stale} · 悬空 {dangling} · 环 {cycles}',
-    viewMaintenanceHint: '只读报告，不会删除任何内容；需要删除请用 memory_forget。',
+    viewMaintenanceHint: '审计报告；节点操作请在下方详情卡片中进行。',
+    viewActions: '操作',
+    viewActionPin: '固定',
+    viewActionUnpin: '取消固定',
+    viewActionForget: '删除',
+    viewActionConfirm: '删除 {id}？此操作无法撤销。',
+    viewActionDone: '完成：{text}',
+    viewActionFailed: '操作失败：{error}',
+    viewActionBusy: '处理中…',
     viewTierShort: '短期',
     viewTierLong: '长期',
     viewTierArchived: '归档',
@@ -542,6 +558,8 @@ const VIEW_CSS = `
 .lm-btn { border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); border-radius: 6px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 .lm-btn:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-1); }
 .lm-btn:disabled { opacity: 0.5; cursor: default; }
+.lm-btn-danger { color: var(--dsw-alias-label-danger, #d13438); }
+.lm-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .lm-card { border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--dsw-alias-bg-layer-1); }
 .lm-card-title { font-weight: 600; font-size: 12px; color: var(--dsw-alias-label-secondary); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .lm-bars { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: var(--dsw-alias-bg-base); }
@@ -811,6 +829,25 @@ async function loadMemoryState(sessionId) {
   return body
 }
 
+/** POST one maintenance action to the same-origin host route. */
+async function postMemoryAction(sessionId, action, id, kind) {
+  const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+  const body = kind === undefined ? { action, id } : { action, id, kind }
+  const response = await fetch(`/lazymemory/action${query}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(body),
+  })
+  let result
+  try {
+    result = await response.json()
+  } catch {
+    throw new Error(`HTTP ${response.status}`)
+  }
+  if (result?.ok !== true) throw new Error(result?.error ?? `HTTP ${response.status}`)
+  return result
+}
+
 /** Format an age in ms as a short human string. */
 function formatAge(ms, t) {
   if (!Number.isFinite(ms)) return t('viewAgeUnknown')
@@ -936,7 +973,7 @@ function NodesTable({ t, state, selectedId, onSelect }) {
 }
 
 /** Detail card for the selected node. */
-function DetailCard({ t, node }) {
+function DetailCard({ t, node, sessionId, onAction, actionBusy }) {
   const h = React.createElement
   if (node === undefined || node === null) {
     return h('section', { className: 'lm-card' },
@@ -964,7 +1001,21 @@ function DetailCard({ t, node }) {
       (node.tags ?? []).length > 0 ? [h('dt', { key: 'tags' }, t('viewColTags')), h('dd', { key: 'tagsv' }, node.tags.join(', '))] : null),
     h('div', { className: 'lm-body' }, node.body ?? ''),
     node.bodyTruncated ? h('div', { className: 'lm-hint' }, t('viewBodyTruncated')) : null,
-    node.tier === 'archived' ? h('div', { className: 'lm-hint' }, t('viewArchivedHint')) : null)
+    node.tier === 'archived' ? h('div', { className: 'lm-hint' }, t('viewArchivedHint')) : null,
+    h('div', { className: 'lm-actions' },
+      h('span', { className: 'lm-hint' }, t('viewActions')),
+      h('button', {
+        type: 'button', className: 'lm-btn', disabled: actionBusy,
+        onClick: () => onAction(node.pinned ? 'unpin' : 'pin', node.id),
+      }, node.pinned ? t('viewActionUnpin') : t('viewActionPin')),
+      h('button', {
+        type: 'button', className: 'lm-btn lm-btn-danger', disabled: actionBusy,
+        onClick: () => {
+          if (typeof window === 'undefined' || window.confirm(t('viewActionConfirm', { id: node.id }))) {
+            onAction('forget', node.id, 'node')
+          }
+        },
+      }, t('viewActionForget'))))
 }
 
 /** Read-only maintenance card: structured audit counts from analyze(). */
@@ -1005,6 +1056,8 @@ function MemoryView(props) {
   const [error, setError] = React.useState(null)
   const [busy, setBusy] = React.useState(false)
   const [selectedId, setSelectedId] = React.useState(null)
+  const [actionBusy, setActionBusy] = React.useState(false)
+  const [actionResult, setActionResult] = React.useState(null)
 
   const refresh = React.useCallback((background = false) => {
     if (background !== true) setBusy(true)
@@ -1017,6 +1070,22 @@ function MemoryView(props) {
       .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => { if (background !== true) setBusy(false) })
   }, [sessionId])
+
+  const runAction = React.useCallback((action, id, kind) => {
+    setActionBusy(true)
+    setActionResult(null)
+    postMemoryAction(sessionId, action, id, kind)
+      .then((result) => {
+        setActionResult({ ok: true, text: t('viewActionDone', { text: result.text }) })
+        setSelectedId(null)
+        refresh(true)
+      })
+      .catch((cause) => setActionResult({
+        ok: false,
+        text: t('viewActionFailed', { error: cause instanceof Error ? cause.message : String(cause) }),
+      }))
+      .finally(() => setActionBusy(false))
+  }, [sessionId, t, refresh])
 
   React.useEffect(() => {
     refresh(false)
@@ -1038,6 +1107,9 @@ function MemoryView(props) {
         type: 'button', className: 'lm-btn', disabled: busy, onClick: () => refresh(),
       }, t('viewRefresh'))),
     error !== null ? h('div', { className: 'lm-err' }, t('viewError', { error })) : null,
+    actionResult !== null ? h('div', {
+      className: actionResult.ok ? 'lm-hint' : 'lm-err',
+    }, actionResult.text) : null,
     state === null && error === null
       ? h('p', { className: 'lm-muted' }, t('viewLoading'))
       : state === null
@@ -1048,7 +1120,9 @@ function MemoryView(props) {
         h('section', { className: 'lm-card' },
           h('div', { className: 'lm-card-title' }, t('viewTable')),
           h(NodesTable, { t, state, selectedId, onSelect: setSelectedId })),
-        h(DetailCard, { t, node: selected }),
+        h(DetailCard, {
+          t, node: selected, sessionId, onAction: runAction, actionBusy,
+        }),
         h('section', { className: 'lm-card' },
           h('div', { className: 'lm-card-title' }, t('viewIndex')),
           h('div', { className: 'lm-index' }, state.index?.text ?? ''))))
