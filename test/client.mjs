@@ -196,10 +196,12 @@ check('the memory view renders loaded state across all cards', () => {
     blocks: [],
     maintenance: {
       counts: {
-        nodes: 1, orphans: 0, protectedOrphans: 0, pruneCandidates: 0,
+        nodes: 1, orphans: 1, protectedOrphans: 0, pruneCandidates: 1,
         staleSessionNodes: 0, dangling: 0, cycles: 0,
       },
-      staleSessionNodes: [],
+      pruneCandidates: ['n00001'],
+      orphans: ['n00001'],
+      protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [],
     },
   }
   // useState call order in MemoryView: locale, state, error, busy, selectedId,
@@ -208,9 +210,11 @@ check('the memory view renders loaded state across all cards', () => {
   useStateIndex = 0
   try {
     const tree = flatten(view.component({ sessionId: 's1' }))
-    const text = tree.text.join(' ')
-    for (const label of ['概览', '维护检查', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite', '作用域', '本会话', '访问 3', '冷启动', '工作区共享', '审计报告', '操作', '固定', '删除']) {
-      assert(text.includes(label), `loaded memory view was missing "${label}": ${text}`)
+    // Labels live both in children (text) and in element props (placeholder,
+    // aria-label); search both so filter controls are covered.
+    const text = tree.text.join(' ') + ' ' + JSON.stringify(tree.props)
+    for (const label of ['概览', '维护检查', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite', '作用域', '本会话', '访问 3', '冷启动', '工作区共享', '审计报告', '操作', '固定', '删除', '按 ID、文本或标签筛选', '全部', '价值', '最新', '显示 1 / 1', '重新审计', '可清理候选 (1)', '孤立节点 (1)']) {
+      assert(text.includes(label), `loaded memory view was missing "${label}"`)
     }
   } finally {
     useStateOverrides = null

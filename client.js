@@ -204,7 +204,14 @@ const TEXT = {
     viewMaintenanceNone: 'No maintenance data available.',
     viewMaintenanceRun: 'Run check',
     viewMaintenanceCounts: 'nodes {nodes} · orphans {orphans} ({protected} protected) · prune {prune} · stale-session {stale} · dangling {dangling} · cycles {cycles}',
-    viewMaintenanceHint: 'Audit report. Node actions are available in the detail card below.',
+    viewMaintenanceHint: 'Audit report. Expand a category to act on its nodes; Pin protects, Delete prunes. Re-run re-audits after changes.',
+    viewMaintPrune: 'Prune candidates',
+    viewMaintOrphans: 'Orphans',
+    viewMaintStale: 'Stale sessions',
+    viewMaintProtected: 'Protected orphans',
+    viewMaintDangling: 'Dangling links',
+    viewMaintCycles: 'Cycles',
+    viewMaintRerun: 'Re-run audit',
     viewActions: 'Actions',
     viewActionPin: 'Pin',
     viewActionUnpin: 'Unpin',
@@ -222,6 +229,18 @@ const TEXT = {
     viewBodyTruncated: '… (body truncated)',
     viewArchivedHint: 'Archived: recall the body to reactivate it.',
     viewEmpty: 'No memory nodes yet. They appear here when turns are distilled.',
+    viewFilterPlaceholder: 'Filter by id, text or tag…',
+    viewFilterScope: 'Filter by scope',
+    viewFilterTier: 'Filter by tier',
+    viewSort: 'Sort nodes',
+    viewFilterAll: 'All',
+    viewSortValue: 'Value',
+    viewSortAge: 'Newest',
+    viewSortAccess: 'Most used',
+    viewSortId: 'Id',
+    viewShown: 'showing {shown} of {total}',
+    viewMore: '+{count} more (narrow the filters)',
+    viewCardValue: 'value {value}',
     viewError: 'Could not load memory state: {error}',
     viewMode: 'Distill: {mode}',
     viewIndex: 'L0 index',
@@ -423,7 +442,14 @@ const TEXT = {
     viewMaintenanceNone: '暂无维护数据。',
     viewMaintenanceRun: '运行检查',
     viewMaintenanceCounts: '节点 {nodes} · 孤立 {orphans}（受保护 {protected}）· 可清理 {prune} · 陈旧会话 {stale} · 悬空 {dangling} · 环 {cycles}',
-    viewMaintenanceHint: '审计报告；节点操作请在下方详情卡片中进行。',
+    viewMaintenanceHint: '审计报告；展开分类即可操作节点：固定可保护节点，删除可清理。修改后可重新审计。',
+    viewMaintPrune: '可清理候选',
+    viewMaintOrphans: '孤立节点',
+    viewMaintStale: '陈旧会话',
+    viewMaintProtected: '受保护孤立节点',
+    viewMaintDangling: '悬空链接',
+    viewMaintCycles: '循环',
+    viewMaintRerun: '重新审计',
     viewActions: '操作',
     viewActionPin: '固定',
     viewActionUnpin: '取消固定',
@@ -441,6 +467,18 @@ const TEXT = {
     viewBodyTruncated: '…（正文已截断）',
     viewArchivedHint: '已归档：召回正文可重新激活。',
     viewEmpty: '还没有记忆节点。蒸馏 turn 后会出现在这里。',
+    viewFilterPlaceholder: '按 ID、文本或标签筛选…',
+    viewFilterScope: '按作用域筛选',
+    viewFilterTier: '按层级筛选',
+    viewSort: '节点排序',
+    viewFilterAll: '全部',
+    viewSortValue: '价值',
+    viewSortAge: '最新',
+    viewSortAccess: '最常用',
+    viewSortId: 'ID',
+    viewShown: '显示 {shown} / {total}',
+    viewMore: '还有 {count} 条（请缩小筛选范围）',
+    viewCardValue: '价值 {value}',
     viewError: '无法加载记忆状态：{error}',
     viewMode: '蒸馏：{mode}',
     viewIndex: 'L0 索引',
@@ -571,14 +609,19 @@ const VIEW_CSS = `
 .lm-dot-short { background: var(--dsw-alias-brand-primary); }
 .lm-dot-long { background: var(--dsw-alias-state-warn-primary); }
 .lm-dot-archived { background: var(--dsw-alias-label-tertiary); }
-.lm-table-wrap { max-height: 38vh; overflow: auto; border-radius: 6px; }
-.lm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.lm-table th { text-align: left; font-weight: 600; color: var(--dsw-alias-label-secondary); padding: 3px 6px; border-bottom: 0.5px solid var(--dsw-alias-border-l4); position: sticky; top: 0; background: var(--dsw-alias-bg-layer-1); }
-.lm-table td { padding: 3px 6px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); vertical-align: top; }
-.lm-row { cursor: pointer; }
-.lm-row:hover { background: var(--dsw-alias-bg-layer-2); }
-.lm-row:focus-visible { outline: 1px solid var(--dsw-alias-brand-primary); outline-offset: -1px; }
-.lm-row-selected { background: var(--dsw-alias-bg-layer-2); }
+.lm-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.lm-filters input, .lm-filters select { font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
+.lm-filters input { flex: 1 1 140px; min-width: 100px; }
+.lm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; max-height: 46vh; overflow: auto; padding: 2px; }
+.lm-card-node { cursor: pointer; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); font-size: 12px; }
+.lm-card-node:hover { border-color: var(--dsw-alias-brand-primary); }
+.lm-card-node:focus-visible { outline: 1px solid var(--dsw-alias-brand-primary); outline-offset: -1px; }
+.lm-card-node-selected { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-layer-2); }
+.lm-card-top { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.lm-card-id { font-family: monospace; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+.lm-card-abstract { font-size: 12px; line-height: 1.35; max-height: 3.2em; overflow: hidden; }
+.lm-card-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
+.lm-more { font-size: 11px; color: var(--dsw-alias-label-tertiary); padding: 4px 2px; }
 .lm-pill { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); }
 .lm-pill-short { color: var(--dsw-alias-brand-primary); }
 .lm-pill-long { color: var(--dsw-alias-state-warn-primary); }
@@ -590,7 +633,10 @@ const VIEW_CSS = `
 .lm-scope-workspace { color: var(--dsw-alias-state-warn-primary); }
 .lm-scope-global { color: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
 .lm-external { margin-left: 4px; font-size: 10px; color: var(--dsw-alias-label-tertiary); }
-.lm-maint-list { font-size: 11px; color: var(--dsw-alias-label-secondary); max-height: 120px; overflow: auto; }
+.lm-maint-groups { display: flex; flex-wrap: wrap; gap: 4px; }
+.lm-maint-group { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.lm-maint-list { font-size: 11px; color: var(--dsw-alias-label-secondary); max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
+.lm-maint-item { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-family: monospace; }
 .lm-detail { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 12px; }
 .lm-detail dt { color: var(--dsw-alias-label-secondary); }
 .lm-detail dd { margin: 0; word-break: break-word; }
@@ -927,49 +973,95 @@ function OverviewCard({ t, state }) {
     })))
 }
 
-/** Nodes table. Each row selects a node for the detail card. */
+/**
+ * Node browser: a filterable card grid instead of a wide table. Each card
+ * selects a node for the detail card. Filters are local UI state; they never
+ * change the injected index or the stored nodes.
+ */
 function NodesTable({ t, state, selectedId, onSelect }) {
   const h = React.createElement
-  const nodes = state.nodes ?? []
-  if (nodes.length === 0) return h('p', { className: 'lm-empty' }, t('viewEmpty'))
-  const head = [
-    t('viewColId'), t('viewColTier'), t('viewColScope'), t('viewColValue'), t('viewColImp'),
-    t('viewColPin'), t('viewColAbstract'), t('viewColTags'), t('viewColAge'),
-  ]
-  const cell = (key, content, className) => h('td', { key, className }, content)
-  return h('div', { className: 'lm-table-wrap' },
-    h('table', { className: 'lm-table' },
-      h('thead', null, h('tr', null, head.map((label, i) => h('th', { key: i }, label)))),
-      h('tbody', null, nodes.map((node) => {
-        const selected = node.id === selectedId
-        const abstract = node.abstract || node.title || (node.body ?? '').slice(0, 80)
-        return h('tr', {
-          key: node.id,
-          className: `lm-row${selected ? ' lm-row-selected' : ''}`,
-          tabIndex: 0,
-          role: 'button',
-          'aria-selected': selected,
-          onClick: () => onSelect(node.id),
-          onKeyDown: (event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault()
-              onSelect(node.id)
-            }
-          },
-        }, [
-          cell('id', node.id),
-          cell('tier', h('span', { className: `lm-pill lm-pill-${node.tier}` }, t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`))),
-          cell('scope', h('span', null,
-            h('span', { className: `lm-scope lm-scope-${node.origin ?? 'own'}` }, t(`viewScope${(node.origin ?? 'own').charAt(0).toUpperCase()}${(node.origin ?? 'own').slice(1)}`)),
-            node.external ? h('span', { className: 'lm-external', title: t('viewExternal') }, t('viewExternal')) : null)),
-          cell('value', String(node.value ?? 0)),
-          cell('imp', String(node.importance ?? 0)),
-          cell('pin', node.pinned ? h('span', { className: 'lm-pin', title: t('viewPinned') }, t('viewPinned')) : ''),
-          cell('abstract', abstract),
-          cell('tags', (node.tags ?? []).map(tag => h('span', { key: tag, className: 'lm-tag' }, tag))),
-          cell('age', formatAge(node.ageMs, t)),
-        ])
-      }))))
+  const all = state.nodes ?? []
+  const [query, setQuery] = React.useState('')
+  const [scope, setScope] = React.useState('all')
+  const [tier, setTier] = React.useState('all')
+  const [sort, setSort] = React.useState('value')
+  const [limit, setLimit] = React.useState(60)
+
+  const q = query.trim().toLowerCase()
+  const filtered = all.filter(node => {
+    if (scope !== 'all' && (node.origin ?? 'own') !== scope) return false
+    if (tier !== 'all' && node.tier !== tier) return false
+    if (q === '') return true
+    const haystack = [node.id, node.abstract, node.title, node.body, ...(node.tags ?? [])]
+      .filter(part => typeof part === 'string').join(' ').toLowerCase()
+    return haystack.includes(q)
+  })
+  const sorted = [...filtered].sort((a, b) => {
+    if (sort === 'age') return (a.ageMs ?? 0) - (b.ageMs ?? 0)
+    if (sort === 'id') return String(a.id).localeCompare(String(b.id))
+    if (sort === 'access') return (b.accessCount ?? 0) - (a.accessCount ?? 0)
+    return (b.value ?? 0) - (a.value ?? 0)
+  })
+  const shown = sorted.slice(0, limit)
+
+  if (all.length === 0) return h('p', { className: 'lm-empty' }, t('viewEmpty'))
+  const options = (current, values, labelOf) => values.map(option => h('option', {
+    key: option, value: option, selected: current === option,
+  }, labelOf(option)))
+  return h(React.Fragment, null,
+    h('div', { className: 'lm-filters' },
+      h('input', {
+        type: 'search', value: query, placeholder: t('viewFilterPlaceholder'),
+        'aria-label': t('viewFilterPlaceholder'),
+        onChange: (event) => setQuery(event.target.value),
+      }),
+      h('select', {
+        value: scope, 'aria-label': t('viewFilterScope'),
+        onChange: (event) => setScope(event.target.value),
+      }, options(scope, ['all', 'own', 'workspace', 'global'], v => v === 'all' ? t('viewFilterAll') : t(`viewScope${v.charAt(0).toUpperCase()}${v.slice(1)}`))),
+      h('select', {
+        value: tier, 'aria-label': t('viewFilterTier'),
+        onChange: (event) => setTier(event.target.value),
+      }, options(tier, ['all', 'short', 'long', 'archived'], v => v === 'all' ? t('viewFilterAll') : t(`viewTier${v.charAt(0).toUpperCase()}${v.slice(1)}`))),
+      h('select', {
+        value: sort, 'aria-label': t('viewSort'),
+        onChange: (event) => setSort(event.target.value),
+      }, options(sort, ['value', 'age', 'access', 'id'], v => t(`viewSort${v.charAt(0).toUpperCase()}${v.slice(1)}`))),
+      h('span', { className: 'lm-hint' }, t('viewShown', { shown: shown.length, total: all.length }))),
+    h('div', { className: 'lm-grid' }, shown.map(node => {
+      const selected = node.id === selectedId
+      const origin = node.origin ?? 'own'
+      const abstract = node.abstract || node.title || (node.body ?? '').slice(0, 120)
+      const tags = node.tags ?? []
+      const top = h('div', { className: 'lm-card-top' },
+        h('span', { className: `lm-pill lm-pill-${node.tier}` }, t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`)),
+        h('span', { className: `lm-scope lm-scope-${origin}` }, t(`viewScope${origin.charAt(0).toUpperCase()}${origin.slice(1)}`)),
+        node.external ? h('span', { className: 'lm-external', title: t('viewExternal') }, t('viewExternal')) : null,
+        node.pinned ? h('span', { className: 'lm-pin', title: t('viewPinned') }, t('viewPinned')) : null,
+        h('span', { className: 'lm-card-id' }, node.id))
+      const foot = h('div', { className: 'lm-card-foot' },
+        h('span', null, t('viewCardValue', { value: node.value ?? 0 })),
+        h('span', null, formatAge(node.ageMs, t)),
+        tags.slice(0, 3).map(tag => h('span', { key: tag, className: 'lm-tag' }, tag)),
+        tags.length > 3 ? h('span', { className: 'lm-tag' }, `+${tags.length - 3}`) : null)
+      return h('div', {
+        key: node.id,
+        className: `lm-card-node${selected ? ' lm-card-node-selected' : ''}`,
+        tabIndex: 0,
+        role: 'button',
+        'aria-selected': selected,
+        onClick: () => onSelect(node.id),
+        onKeyDown: (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onSelect(node.id)
+          }
+        },
+      }, top, h('div', { className: 'lm-card-abstract' }, abstract), foot)
+    })),
+    sorted.length > shown.length
+      ? h('div', { className: 'lm-more' }, t('viewMore', { count: sorted.length - shown.length }))
+      : null)
 }
 
 /** Detail card for the selected node. */
@@ -1018,12 +1110,30 @@ function DetailCard({ t, node, sessionId, onAction, actionBusy }) {
       }, t('viewActionForget'))))
 }
 
-/** Read-only maintenance card: structured audit counts from analyze(). */
-function MaintenanceCard({ t, maintenance }) {
+/**
+ * Maintenance card: audit counts from analyze() plus per-item controls.
+ * Each category can be expanded to act on the listed nodes directly — Pin
+ * protects an orphan, Delete prunes it. Both reuse the guarded action route.
+ */
+function MaintenanceCard({ t, maintenance, onAction, onRefresh, busy }) {
   const h = React.createElement
   const counts = maintenance?.counts
+  const [open, setOpen] = React.useState(null)
+
+  const groups = [
+    { key: 'pruneCandidates', label: t('viewMaintPrune'), ids: maintenance?.pruneCandidates ?? [], actions: true },
+    { key: 'orphans', label: t('viewMaintOrphans'), ids: maintenance?.orphans ?? [], actions: true },
+    { key: 'staleSessionNodes', label: t('viewMaintStale'), ids: maintenance?.staleSessionNodes ?? [], actions: true },
+    { key: 'protectedOrphans', label: t('viewMaintProtected'), ids: maintenance?.protectedOrphans ?? [], actions: false },
+    { key: 'dangling', label: t('viewMaintDangling'), ids: maintenance?.dangling ?? [], actions: false },
+    { key: 'cycles', label: t('viewMaintCycles'), ids: (maintenance?.cycles ?? []).map(cycle => cycle.join(' → ')), actions: false },
+  ]
+
   return h('section', { className: 'lm-card' },
-    h('div', { className: 'lm-card-title' }, t('viewMaintenance')),
+    h('div', { className: 'lm-card-title' }, t('viewMaintenance'),
+      h('button', {
+        type: 'button', className: 'lm-btn', disabled: busy, onClick: onRefresh,
+      }, t('viewMaintRerun'))),
     counts === undefined || counts === null
       ? h('p', { className: 'lm-empty' }, t('viewMaintenanceNone'))
       : h(React.Fragment, null,
@@ -1036,9 +1146,33 @@ function MaintenanceCard({ t, maintenance }) {
           dangling: counts.dangling ?? 0,
           cycles: counts.cycles ?? 0,
         })),
-        (maintenance.staleSessionNodes ?? []).length > 0
-          ? h('div', { className: 'lm-maint-list' }, (maintenance.staleSessionNodes ?? []).join(', '))
-          : null),
+        h('div', { className: 'lm-maint-groups' }, groups.map(group => {
+          if (group.ids.length === 0) return null
+          const expanded = open === group.key
+          return h('div', { key: group.key, className: 'lm-maint-group' },
+            h('button', {
+              type: 'button', className: 'lm-btn', disabled: busy,
+              onClick: () => setOpen(expanded ? null : group.key),
+            }, `${group.label} (${group.ids.length}) ${expanded ? '▾' : '▸'}`),
+            expanded ? h('div', { className: 'lm-maint-list' }, group.ids.map((id, index) => {
+              const nodeId = group.actions ? String(id).split(' → ')[0] : null
+              return h('div', { key: `${group.key}-${index}`, className: 'lm-maint-item' },
+                h('span', null, String(id)),
+                group.actions ? h('span', { className: 'lm-actions' },
+                  h('button', {
+                    type: 'button', className: 'lm-btn', disabled: busy,
+                    onClick: () => onAction('pin', nodeId),
+                  }, t('viewActionPin')),
+                  h('button', {
+                    type: 'button', className: 'lm-btn lm-btn-danger', disabled: busy,
+                    onClick: () => {
+                      if (typeof window === 'undefined' || window.confirm(t('viewActionConfirm', { id: nodeId }))) {
+                        onAction('forget', nodeId, 'node')
+                      }
+                    },
+                  }, t('viewActionForget'))) : null)
+            })) : null)
+        }))),
     h('div', { className: 'lm-hint' }, t('viewMaintenanceHint')))
 }
 
@@ -1116,7 +1250,10 @@ function MemoryView(props) {
         ? null
         : h(React.Fragment, null,
         h(OverviewCard, { t, state }),
-        h(MaintenanceCard, { t, maintenance: state.maintenance }),
+        h(MaintenanceCard, {
+          t, maintenance: state.maintenance, onAction: runAction,
+          onRefresh: () => refresh(true), busy: actionBusy,
+        }),
         h('section', { className: 'lm-card' },
           h('div', { className: 'lm-card-title' }, t('viewTable')),
           h(NodesTable, { t, state, selectedId, onSelect: setSelectedId })),
