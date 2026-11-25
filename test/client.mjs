@@ -160,9 +160,9 @@ check('the page view renders every field and a save control', () => {
   const aria = tree.props.filter((props) => typeof props['aria-label'] === 'string').map((props) => props['aria-label'])
   // One control per FIELDS row plus the save control. Dropping a row (or
   // rendering it without an aria-label) lowers this number.
-  assert(aria.length === 65, `expected 65 labelled controls, got ${aria.length}`)
+  assert(aria.length === 72, `expected 72 labelled controls, got ${aria.length}`)
   assert(new Set(aria).size === aria.length, 'every control has a distinct label')
-  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '压缩：跳过模型所需的最少节点数', '压缩摘要字符上限', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '按会话分配短期预算', '共享索引：其他会话节点上限', '冷启动：本会话节点上限', '成熟：本会话节点阈值', '冷启动：其他会话上限', '成熟：其他会话上限', '陈旧会话年龄（毫秒）', '每步召回/追溯次数', '提醒周期（步）']) {
+  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '压缩：跳过模型所需的最少节点数', '压缩摘要字符上限', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '按会话分配短期预算', '共享索引：其他会话节点上限', '冷启动：本会话节点上限', '成熟：本会话节点阈值', '冷启动：其他会话上限', '成熟：其他会话上限', '陈旧会话年龄（毫秒）', '每步召回/追溯次数', '提醒周期（步）', '每存储保留的块数', '启用节点过期清理（GC）', 'GC 试运行', 'GC 价值上限', 'GC 单次上限']) {
     assert(text.includes(label), `page was missing tiered label "${label}"`)
   }
 })
@@ -205,15 +205,15 @@ check('the memory view renders loaded state across all cards', () => {
     },
   }
   // useState call order in MemoryView: locale, state, error, busy, selectedId,
-  // actionBusy, actionResult.
-  useStateOverrides = [0, state, null, false, 'n00001', false, null]
+  // actionBusy, actionResult, gcPreview, gcBusy.
+  useStateOverrides = [0, state, null, false, 'n00001', false, null, null, false]
   useStateIndex = 0
   try {
     const tree = flatten(view.component({ sessionId: 's1' }))
     // Labels live both in children (text) and in element props (placeholder,
     // aria-label); search both so filter controls are covered.
     const text = tree.text.join(' ') + ' ' + JSON.stringify(tree.props)
-    for (const label of ['概览', '维护检查', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite', '作用域', '本会话', '访问 3', '冷启动', '工作区共享', '审计报告', '操作', '固定', '删除', '按 ID、文本或标签筛选', '全部', '价值', '最新', '显示 1 / 1', '重新审计', '可清理候选 (1)', '孤立节点 (1)']) {
+    for (const label of ['概览', '维护检查', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite', '作用域', '本会话', '访问 3', '冷启动', '工作区共享', '审计报告', '操作', '固定', '删除', '按 ID、文本或标签筛选', '全部', '价值', '最新', '显示 1 / 1', '重新审计', '可清理候选 (1)', '孤立节点 (1)', '过期清理（GC）', '预览过期节点']) {
       assert(text.includes(label), `loaded memory view was missing "${label}"`)
     }
   } finally {

@@ -640,7 +640,18 @@ compaction flag — `softCompaction` plus the `compact*` family is the whole sur
   summarized by ranking, not by growing the context.
 - Recall is budgeted. A model that needs more than `maxRecallsPerStep` bodies must
   spend overrides (`overrideBudgetPerWindow`) or narrow with `memory_search`.
-- `memory_maintain` is read-only. Its report text still suggests
+- **Opt-in expiry (GC).** Nothing is deleted automatically. For users who want to bound
+storage, `gcEnabled: true` unlocks an explicit expiry action (`/lazymemory gc`,
+or the Memory GUI's Maintenance → "Preview expiry" / "Delete N nodes"). A node is
+eligible only if it is session-scoped, not pinned or active, `requireArchived`
+(archived tier), its owner session has been unseen for `gcUnseenMs`, and its
+effective value is at most `gcMaxImportance`. `gcDryRun: true` (default) means the
+action only previews; actual deletion requires `gcDryRun: false` **and** an explicit
+`{apply: true}` / `--apply`. Each run is capped by `gcMaxPerRun` (20), and every
+deletion is appended to the bounded `gcDeletions` audit record in the store global.
+Global/permanent memory is never expired.
+
+`memory_maintain` is read-only. Its report text still suggests
   `memory_maintain({ apply: true })`; no `apply` argument is implemented, and nothing is
   auto-repaired. The rendered report itself already says to use `memory_forget`.
 - In tiered mode, `memory_swap` and the flat block/memory budgets are bookkeeping: they

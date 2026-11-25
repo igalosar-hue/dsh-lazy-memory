@@ -26,6 +26,7 @@ import { engineConfigFromSettings, effectiveTokenCap, withTokenCap, resolveConte
 import { buildIndex, buildIndexMessage, buildReminderMessage, renderEmptyIndexText, indexDecision } from './lib/tiered.js'
 import { deriveMetadata, spaceIdFor } from './lib/nodes.js'
 import { createGate, guardLookup } from './lib/gate.js'
+import { planExpiry, applyExpiry } from './lib/gc.js'
 import { readSessionSeen, touchSessionSeen } from './lib/session-seen.js'
 import { planBatches, planStepWindow, readWindow } from './lib/batching.js'
 import { analyze, renderMaintenanceReport } from './lib/maintenance.js'
@@ -945,6 +946,26 @@ export async function apply(ctx, rawConfig) {
         sessionGcUnseenMs: settings.sessionGcUnseenMs,
       })
       return { kind: 'success', text: renderMaintenanceReport(report) }
+    }
+    if (action === 'gc') {
+      const apply = parts[1] === '--apply'
+      const plan = planExpiry({
+        nodes: store.listNodes(), store, config: settings,
+      })
+      if (!plan.enabled) {
+        return { kind: 'success', text: 'Node expiry is disabled (gcEnabled: false). Nothing was changed.' }
+      }
+      const lines = [
+        `GC ${plan.dryRun ? 'dry run' : 'apply'}: ${plan.planned.length} candidate(s)`,
+        ...plan.planned.map(node => `- ${node.id} (${node.sessionId}, ${node.tier}, value ${node.importance ?? 0})`),
+      ]
+      if (plan.dryRun || !apply) {
+        lines.push('Preview only. Pass --apply with gcDryRun:false to delete.')
+        return { kind: 'success', text: lines.join('\n') }
+      }
+      const result = await applyExpiry({ store, planned: plan.planned })
+      lines.push(`Deleted ${result.deleted.length} node(s); audited in ${'gcDeletions'}.`)
+      return { kind: 'success', text: lines.join('\n') }
     }
     if (action === 'export') {
       const doc = exportDocument(store)

@@ -57,6 +57,20 @@ const TEXT = {
     indexColdMaxRatioHint: 'Fraction of the index budget other sessions may use on a cold start (0-1).',
     indexMatureMaxNodes: 'Mature: other-session cap',
     indexMatureMaxNodesHint: 'Other-session nodes reserved once mature; 0 means none.',
+    keepBlocks: 'Blocks kept per store',
+    keepBlocksHint: 'Non-active distillation blocks beyond this count are pruned oldest first.',
+    gcEnabled: 'Enable node expiry (GC)',
+    gcEnabledHint: 'Opt in to deleting cold, low-value session nodes. Off by default; the GUI action still decides when to run.',
+    gcDryRun: 'GC dry run',
+    gcDryRunHint: 'When on, the Run GC action only previews candidates and deletes nothing.',
+    gcUnseenMs: 'GC unseen age (ms)',
+    gcUnseenMsHint: 'A session must be unseen this long before its nodes may expire.',
+    gcMaxImportance: 'GC importance ceiling',
+    gcMaxImportanceHint: 'Only nodes at or below this bucket may expire (0-3). Higher-value memory is safe.',
+    gcRequireArchived: 'GC requires archived tier',
+    gcRequireArchivedHint: 'Only already-archived nodes may expire, as a second stage after archiving.',
+    gcMaxPerRun: 'GC max per run',
+    gcMaxPerRunHint: 'Hard cap on deletions in a single GC run.',
     sessionGcUnseenMs: 'Stale-session age (ms)',
     sessionGcUnseenMsHint: 'Age after an unseen session\'s scoped nodes are reported as GC candidates.',
     archiveAfterMs: 'Archive age (ms)',
@@ -212,6 +226,11 @@ const TEXT = {
     viewMaintDangling: 'Dangling links',
     viewMaintCycles: 'Cycles',
     viewMaintRerun: 'Re-run audit',
+    viewGCLabel: 'Expiry (GC)',
+    viewGCPreview: 'Preview expiry',
+    viewGCApply: 'Delete {count} nodes',
+    viewGCConfirm: 'Delete the expired nodes above? This cannot be undone.',
+    viewGCDone: 'Expiry applied: {count} node(s) deleted.',
     viewActions: 'Actions',
     viewActionPin: 'Pin',
     viewActionUnpin: 'Unpin',
@@ -295,6 +314,20 @@ const TEXT = {
     indexColdMaxRatioHint: '冷启动时其他会话可使用的索引预算比例（0-1）。',
     indexMatureMaxNodes: '成熟：其他会话上限',
     indexMatureMaxNodesHint: '成熟后保留的其他会话节点数；0 表示不保留。',
+    keepBlocks: '每存储保留的块数',
+    keepBlocksHint: '超过此数量的非活跃蒸馏块将按时间从旧到新清理。',
+    gcEnabled: '启用节点过期清理（GC）',
+    gcEnabledHint: '选择启用删除冷门、低价值会话节点。默认关闭；仍需通过界面操作触发。',
+    gcDryRun: 'GC 试运行',
+    gcDryRunHint: '开启时“运行 GC”仅预览候选，不执行删除。',
+    gcUnseenMs: 'GC 未使用时长（毫秒）',
+    gcUnseenMsHint: '会话未被使用超过此时间后，其节点才可能过期。',
+    gcMaxImportance: 'GC 价值上限',
+    gcMaxImportanceHint: '仅价值不高于此等级的节点可过期（0-3），更高价值记忆安全。',
+    gcRequireArchived: 'GC 仅清理已归档节点',
+    gcRequireArchivedHint: '仅已归档节点可过期，作为归档之后的第二阶段。',
+    gcMaxPerRun: 'GC 单次上限',
+    gcMaxPerRunHint: '单次 GC 最多删除的节点数。',
     sessionGcUnseenMs: '陈旧会话年龄（毫秒）',
     sessionGcUnseenMsHint: '会话多久未见后，其作用域节点被报告为 GC 候选。',
     archiveAfterMs: '归档年龄（毫秒）',
@@ -450,6 +483,11 @@ const TEXT = {
     viewMaintDangling: '悬空链接',
     viewMaintCycles: '循环',
     viewMaintRerun: '重新审计',
+    viewGCLabel: '过期清理（GC）',
+    viewGCPreview: '预览过期节点',
+    viewGCApply: '删除 {count} 个节点',
+    viewGCConfirm: '删除上方过期节点？此操作无法撤销。',
+    viewGCDone: '过期清理完成：已删除 {count} 个节点。',
     viewActions: '操作',
     viewActionPin: '固定',
     viewActionUnpin: '取消固定',
@@ -509,6 +547,7 @@ const FIELDS = [
   { group: 'groupInject', key: 'injectMaxTokens', kind: 'number' },
   { group: 'groupInject', key: 'memoryMaxTokens', kind: 'number' },
   { group: 'groupInject', key: 'maxActiveBlocks', kind: 'number' },
+  { group: 'groupInject', key: 'keepBlocks', kind: 'number', min: 1, step: 1 },
   { group: 'groupLLM', key: 'provider', kind: 'text' },
   { group: 'groupLLM', key: 'model', kind: 'text' },
   { group: 'groupLLM', key: 'maxOutputTokens', kind: 'number' },
@@ -564,6 +603,12 @@ const FIELDS = [
   { group: 'groupGate', key: 'maxTraceNodesPerWindow', kind: 'number' },
   { group: 'groupGate', key: 'maxBodyTokensPerStep', kind: 'number' },
   { group: 'groupGate', key: 'overrideBudgetPerWindow', kind: 'number' },
+  { group: 'groupGate', key: 'gcEnabled', kind: 'boolean' },
+  { group: 'groupGate', key: 'gcDryRun', kind: 'boolean' },
+  { group: 'groupGate', key: 'gcUnseenMs', kind: 'number' },
+  { group: 'groupGate', key: 'gcMaxImportance', kind: 'select', options: [0, 1, 2, 3] },
+  { group: 'groupGate', key: 'gcRequireArchived', kind: 'boolean' },
+  { group: 'groupGate', key: 'gcMaxPerRun', kind: 'number', min: 1, step: 1 },
 ]
 
 const CSS = `
@@ -637,6 +682,7 @@ const VIEW_CSS = `
 .lm-maint-group { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .lm-maint-list { font-size: 11px; color: var(--dsw-alias-label-secondary); max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
 .lm-maint-item { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-family: monospace; }
+.lm-maint-gc { display: flex; flex-direction: column; gap: 4px; border-top: 0.5px solid var(--dsw-alias-border-l4); padding-top: 6px; }
 .lm-detail { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 12px; }
 .lm-detail dt { color: var(--dsw-alias-label-secondary); }
 .lm-detail dd { margin: 0; word-break: break-word; }
@@ -894,6 +940,24 @@ async function postMemoryAction(sessionId, action, id, kind) {
   return result
 }
 
+/** Preview or apply opt-in node expiry through the GC route. */
+async function postMemoryGC(sessionId, apply) {
+  const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+  const response = await fetch(`/lazymemory/gc${query}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ apply: apply === true }),
+  })
+  let result
+  try {
+    result = await response.json()
+  } catch {
+    throw new Error(`HTTP ${response.status}`)
+  }
+  if (result?.ok !== true) throw new Error(result?.error ?? `HTTP ${response.status}`)
+  return result
+}
+
 /** Format an age in ms as a short human string. */
 function formatAge(ms, t) {
   if (!Number.isFinite(ms)) return t('viewAgeUnknown')
@@ -1115,7 +1179,10 @@ function DetailCard({ t, node, sessionId, onAction, actionBusy }) {
  * Each category can be expanded to act on the listed nodes directly — Pin
  * protects an orphan, Delete prunes it. Both reuse the guarded action route.
  */
-function MaintenanceCard({ t, maintenance, onAction, onRefresh, busy }) {
+function MaintenanceCard({
+  t, maintenance, onAction, onRefresh, busy,
+  gcPreview, gcBusy, onGCPreview, onGCApply,
+}) {
   const h = React.createElement
   const counts = maintenance?.counts
   const [open, setOpen] = React.useState(null)
@@ -1173,6 +1240,24 @@ function MaintenanceCard({ t, maintenance, onAction, onRefresh, busy }) {
                   }, t('viewActionForget'))) : null)
             })) : null)
         }))),
+        h('div', { className: 'lm-maint-gc' },
+          h('div', { className: 'lm-actions' },
+            h('span', { className: 'lm-hint' }, t('viewGCLabel')),
+            h('button', {
+              type: 'button', className: 'lm-btn', disabled: busy || gcBusy,
+              onClick: onGCPreview,
+            }, t('viewGCPreview')),
+            gcPreview !== null && gcPreview.candidates?.length > 0 && gcPreview.enabled && !gcPreview.applied
+              ? h('button', {
+                type: 'button', className: 'lm-btn lm-btn-danger', disabled: busy || gcBusy,
+                onClick: onGCApply,
+              }, t('viewGCApply', { count: gcPreview.candidates.length }))
+              : null),
+          gcPreview === null ? null : h('div', { className: 'lm-maint-list' },
+            h('div', { className: 'lm-hint' }, gcPreview.text),
+            (gcPreview.candidates ?? []).map((candidate, index) => h('div', {
+              key: `${candidate.id}-${index}`, className: 'lm-maint-item',
+            }, `${candidate.id} · ${candidate.sessionId} · ${candidate.tier} · value ${candidate.importance}`)))),
     h('div', { className: 'lm-hint' }, t('viewMaintenanceHint')))
 }
 
@@ -1192,6 +1277,8 @@ function MemoryView(props) {
   const [selectedId, setSelectedId] = React.useState(null)
   const [actionBusy, setActionBusy] = React.useState(false)
   const [actionResult, setActionResult] = React.useState(null)
+  const [gcPreview, setGCPreview] = React.useState(null)
+  const [gcBusy, setGCBusy] = React.useState(false)
 
   const refresh = React.useCallback((background = false) => {
     if (background !== true) setBusy(true)
@@ -1219,6 +1306,34 @@ function MemoryView(props) {
         text: t('viewActionFailed', { error: cause instanceof Error ? cause.message : String(cause) }),
       }))
       .finally(() => setActionBusy(false))
+  }, [sessionId, t, refresh])
+
+  const runGCPreview = React.useCallback(() => {
+    setGCBusy(true)
+    postMemoryGC(sessionId, false)
+      .then((result) => setGCPreview(result))
+      .catch((cause) => setActionResult({
+        ok: false,
+        text: t('viewActionFailed', { error: cause instanceof Error ? cause.message : String(cause) }),
+      }))
+      .finally(() => setGCBusy(false))
+  }, [sessionId, t])
+
+  const runGCApply = React.useCallback(() => {
+    if (typeof window !== 'undefined' && !window.confirm(t('viewGCConfirm'))) return
+    setGCBusy(true)
+    postMemoryGC(sessionId, true)
+      .then((result) => {
+        setGCPreview(null)
+        setActionResult({ ok: true, text: t('viewGCDone', { count: (result.deleted ?? []).length }) })
+        setSelectedId(null)
+        refresh(true)
+      })
+      .catch((cause) => setActionResult({
+        ok: false,
+        text: t('viewActionFailed', { error: cause instanceof Error ? cause.message : String(cause) }),
+      }))
+      .finally(() => setGCBusy(false))
   }, [sessionId, t, refresh])
 
   React.useEffect(() => {
@@ -1253,6 +1368,7 @@ function MemoryView(props) {
         h(MaintenanceCard, {
           t, maintenance: state.maintenance, onAction: runAction,
           onRefresh: () => refresh(true), busy: actionBusy,
+          gcPreview, gcBusy, onGCPreview: runGCPreview, onGCApply: runGCApply,
         }),
         h('section', { className: 'lm-card' },
           h('div', { className: 'lm-card-title' }, t('viewTable')),

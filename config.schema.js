@@ -48,7 +48,7 @@ export const Config = z.object({
     .description('Longest turn transcript handed to the distillation model.'),
   observerConcurrency: z.number().default(1)
     .description('How many distillations may run at once. Clamped to at least 1: a zero would stall the queue forever.'),
-  keepBlocks: z.number().default(200)
+  keepBlocks: z.number().default(200).volatile()
     .description('How many non-active blocks to keep before pruning the oldest.'),
   storageBackend: z.string().default('')
     .description('Storage backend for the record store. Empty prefers `json`, then the first registered backend.'),
@@ -113,6 +113,18 @@ export const Config = z.object({
     .description('Print a cheap, read-only maintenance summary on load. Never deletes.'),
   maintenanceReportLimit: z.number().default(100).volatile()
     .description('Maximum ids listed in a maintenance report.'),
+  gcEnabled: z.boolean().default(false).volatile()
+    .description('Opt into node expiry. Off by default; nothing is ever deleted automatically.'),
+  gcDryRun: z.boolean().default(true).volatile()
+    .description('When true, the GC action reports candidates but deletes nothing.'),
+  gcUnseenMs: z.number().default(2592000000).volatile()
+    .description('How long a session must be unseen before its scoped nodes may expire.'),
+  gcMaxImportance: z.number().min(0).max(3).step(1).default(0).volatile()
+    .description('Importance ceiling for expiry (0-3). Higher-value nodes are never expired.'),
+  gcRequireArchived: z.boolean().default(true).volatile()
+    .description('Only allow expiry of already-archived nodes.'),
+  gcMaxPerRun: z.number().min(1).default(20).volatile()
+    .description('Maximum nodes a single GC run may delete.'),
   orphanImportanceThreshold: z.number().min(0).max(3).step(1).default(2)
     .description('Orphans at or above this importance bucket are preserved (0-3).'),
   pruneCandidateImportanceMax: z.number().min(0).max(3).step(1).default(0)
