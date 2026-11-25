@@ -6,7 +6,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { estimateTokens, hashText, truncateMiddle, bound, positiveNumber, bool, readString, shortId } from '../lib/util.js'
@@ -367,9 +367,23 @@ await test('validateConfig defaults and rejects bad routes and storage settings'
 
 // ---- work-folder storage (folder unit + resolver) ---------------------------------
 
+/** Scratch dirs created by this run, removed at exit (including on failure). */
+const scratchDirs = []
+process.on('exit', () => {
+  for (const directory of scratchDirs) {
+    try {
+      rmSync(directory, { recursive: true, force: true })
+    } catch {
+      // A fixture may already have been removed by its test; ignore.
+    }
+  }
+})
+
 /** A throwaway directory for one folder-store test. */
 function scratch() {
-  return mkdtempSync(path.join(tmpdir(), 'lazy-memory-'))
+  const directory = mkdtempSync(path.join(tmpdir(), 'lazy-memory-'))
+  scratchDirs.push(directory)
+  return directory
 }
 
 /**
