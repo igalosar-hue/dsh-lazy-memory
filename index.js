@@ -22,7 +22,7 @@ import { renderEmptySnapshotText, SOURCE_KIND } from './lib/payload.js'
 import { createToolDefinitions, renderStatusText } from './lib/tools.js'
 import { createTieredTools } from './lib/tiered-tools.js'
 import { installCompactionPatch, enginePatched } from './lib/compaction-engine.js'
-import { engineConfigFromSettings, effectiveTokenCap, withTokenCap } from './lib/compaction-policy.js'
+import { engineConfigFromSettings, effectiveTokenCap, withTokenCap, resolveContextWindow } from './lib/compaction-policy.js'
 import { buildIndex, buildIndexMessage, buildReminderMessage, renderEmptyIndexText, indexDecision } from './lib/tiered.js'
 import { deriveMetadata, spaceIdFor } from './lib/nodes.js'
 import { createGate, guardLookup } from './lib/gate.js'
@@ -83,6 +83,14 @@ export async function apply(ctx, rawConfig) {
   }
   const info = (message) => {
     if (typeof logger?.info === 'function') logger.info(`lazy-memory: ${message}`)
+  }
+  // A step-boundary hook runs every step; remember which warnings were already
+  // emitted so a persistent misconfiguration does not flood the log.
+  const warnedOnce = new Set()
+  const warnOnce = (key, message) => {
+    if (warnedOnce.has(key)) return
+    warnedOnce.add(key)
+    warn(message)
   }
   if (!settings.enabled) {
     info('disabled by config; no store opened and no listeners registered')
@@ -228,16 +236,14 @@ export async function apply(ctx, rawConfig) {
         if (settings.compactOwnTrigger !== true) return undefined
         const fragment = engineConfigFromSettings(settings)
         if (effectiveTokenCap(settings.compactThresholdTokens) === 0) return fragment
-        let contextWindow
-        try {
-          const header = agent?.session?.requestHeader?.()
-          if (header?.config) {
-            const target = header.config
-            const info = await ctx.llm.resolveModelInfo(target.provider, target.model)
-            contextWindow = info?.context?.contextWindow
-          }
-        } catch {
-          // If the window cannot be resolved, keep the ratio-only threshold.
+        const { contextWindow, reason } = await resolveContextWindow({ agent, llm: ctx.llm })
+        // A configured absolute cap that cannot be folded into a ratio is
+        // silently ignored by withTokenCap(). Surface that instead of leaving
+        // the session to run on ratio-only thresholds with no explanation.
+        if (reason !== undefined) {
+          const cap = effectiveTokenCap(settings.compactThresholdTokens)
+          warnOnce('context-window', `compactThresholdTokens=${cap} ignored: ${reason}`
+            + '; using compactThresholdRatio only')
         }
         return withTokenCap(fragment, settings, contextWindow)
       },

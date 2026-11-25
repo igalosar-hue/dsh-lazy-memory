@@ -8,7 +8,7 @@ import {
   regionText, buildNodeSummary, nodesAreSubstantial, installCompactionPatch, enginePatched,
   summaryCanShrink, summaryBudgetChars, offlineCheckpoint, MIN_SHRINKABLE_REGION,
 } from '../lib/compaction-engine.js'
-import { engineConfigFromSettings, previewThresholds, effectiveTokenCap, withTokenCap, COMPACT_TOKEN_FLOOR } from '../lib/compaction-policy.js'
+import { engineConfigFromSettings, previewThresholds, effectiveTokenCap, withTokenCap, resolveContextWindow, COMPACT_TOKEN_FLOOR } from '../lib/compaction-policy.js'
 
 let passed = 0
 async function test(label, body) {
@@ -156,6 +156,31 @@ await test('effectiveTokenCap disables at zero and raises small values to the fl
   assert.equal(effectiveTokenCap(1000), COMPACT_TOKEN_FLOOR)
   assert.equal(effectiveTokenCap(4096), COMPACT_TOKEN_FLOOR)
   assert.equal(effectiveTokenCap(50000), 50000)
+})
+
+await test('resolveContextWindow reports the routed window and explains failures', async () => {
+  const agent = { session: { requestHeader: () => ({ config: { provider: 'p', model: 'm' } }) } }
+  const ok = await resolveContextWindow({
+    agent,
+    llm: { resolveModelInfo: async () => ({ context: { contextWindow: 500000 } }) },
+  })
+  assert.equal(ok.contextWindow, 500000)
+  assert.equal(ok.reason, undefined)
+
+  const none = await resolveContextWindow({ agent, llm: { resolveModelInfo: async () => ({}) } })
+  assert.equal(none.contextWindow, undefined)
+  assert.match(none.reason, /reported no context window/)
+
+  const thrown = await resolveContextWindow({
+    agent,
+    llm: { resolveModelInfo: async () => { throw new Error('offline') } },
+  })
+  assert.equal(thrown.contextWindow, undefined)
+  assert.match(thrown.reason, /offline/)
+
+  const noHeader = await resolveContextWindow({ agent: { session: { requestHeader: () => undefined } }, llm: {} })
+  assert.equal(noHeader.contextWindow, undefined)
+  assert.match(noHeader.reason, /no routed provider\/model/)
 })
 
 await test('withTokenCap picks the smaller of ratio- and token-based thresholds', () => {
