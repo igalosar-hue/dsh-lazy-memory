@@ -202,6 +202,7 @@ const TEXT = {
     viewRegimeMature: 'mature',
     viewRegimeLine: 'workspace share: {regime} · cap {cap}',
     viewBudgets: 'trace {trace}/{traceMax} nodes in window · recalls {recalls}/{max} · step {step}',
+    viewSessionLookups: 'session lookups: recall {recall} · search {search} · trace {trace}',
     viewTable: 'Memory nodes',
     viewColId: 'ID',
     viewColTier: 'Tier',
@@ -472,6 +473,7 @@ const TEXT = {
     viewRegimeMature: '成熟',
     viewRegimeLine: '工作区共享：{regime} · 上限 {cap}',
     viewBudgets: '本窗口追溯 {trace}/{traceMax} 节点 · 召回 {recalls}/{max} · 步 {step}',
+    viewSessionLookups: '本会话查找：召回 {recall} · 搜索 {search} · 追溯 {trace}',
     viewTable: '记忆节点',
     viewColId: 'ID',
     viewColTier: '层',
@@ -1084,6 +1086,11 @@ function OverviewCard({ t, state }) {
       recalls: state.budgets?.recallsThisWindow ?? 0,
       max: state.budgets?.maxRecallsPerStep ?? 0,
       step: state.budgets?.step ?? 0,
+    })),
+    h('div', { className: 'lm-hint' }, t('viewSessionLookups', {
+      recall: state.budgets?.totalLookups?.recalls ?? 0,
+      search: state.budgets?.totalLookups?.search ?? 0,
+      trace: state.budgets?.totalLookups?.trace ?? 0,
     })))
 }
 

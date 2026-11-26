@@ -353,6 +353,7 @@ with other plugins).
 /lazymemory forget <block|memory> <id>
 /lazymemory export
 /lazymemory import <json>
+/lazymemory backfill [--apply]
 /lazymemory adopt
 /lazymemory help
 ```
@@ -490,7 +491,9 @@ compaction reuses the host's summarizer and never uses `provider` / `model`.
 | `memoryScope` | `'home'` | `home` | `workspace` |
 | `memoryDir` | `'.dsh-memory'` | Workspace memory folder name |
 | `workspaceMigrate` | `true` | One-time copy of permanent memories into a workspace store |
-| `workspaceGitignore` | `true` | Write `*` into the workspace memory `.gitignore` || `floorRecencyWindowMs` | `86400000` | Recency floor window |
+| `workspaceGitignore` | `true` | Write `*` into the workspace memory `.gitignore` |
+| `legacyBackfillOnLoad` | `true` | Re-home legacy per-session nodes into their folder space at load |
+| `floorRecencyWindowMs` | `86400000` | Recency floor window |
 | `floorRefThreshold` | `1` | Incoming-reference floor gate |
 | `floorInjectThreshold` | `2` | Re-injection floor gate |
 | `maintenanceOnLoad` | `true` | Log a read-only report at load |
@@ -555,8 +558,13 @@ memory under the default `home` scope exactly as they would under `workspace`; s
 
 A node stored in the legacy `session:<id>` space stays visible to that session in every
 space, so upgrading does not hide memory written before folder spaces existed. Those
-nodes are not rewritten, so they become visible to a neighbour only when they are
-written again; `/lazymemory adopt` re-tags a whole exported document at once.
+legacy nodes are also **re-homed automatically** on load: the plugin reads each owning
+session's recorded working directory and rewrites the node into that folder's `ws:` space.
+Only sessions with a known directory are moved, so two sessions in different folders are
+never merged, and a session whose directory cannot be determined keeps its private space
+instead of being guessed into the wrong one. Run `/lazymemory backfill` to preview the
+plan, or `/lazymemory backfill --apply` to run it on demand; set
+`legacyBackfillOnLoad: false` to opt out of the automatic pass.
 
 ### Workspace scope
 

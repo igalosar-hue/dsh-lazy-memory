@@ -264,6 +264,45 @@ await test('planStep opens a fresh guard window and tracks reminders per step', 
   gate.forget()
 })
 
+await test('cumulative lookup tally counts each tool and survives step resets', () => {
+  const cfg = {
+    tieringEnabled: true,
+    reminderEveryNSteps: 999, reminderMaxPerWindow: 0, budgetWindowSteps: 4,
+    maxRecallsPerStep: 5, maxBodyTokensPerStep: 1500, maxTraceNodesPerWindow: 20,
+    recallMaxChars: 4000, fullScanBudget: 50,
+  }
+  const gate = createGate(() => cfg)
+  const state = gate.stateOf('s1', 'ws:proj')
+  assert.deepEqual(state.lookups, { recalls: 0, search: 0, trace: 0 })
+  gate.recordLookup(state, 'memory_recall')
+  gate.recordLookup(state, 'memory_recall')
+  gate.recordLookup(state, 'memory_search')
+  gate.recordLookup(state, 'memory_trace')
+  gate.recordLookup(state, 'memory_write') // not a lookup
+  assert.deepEqual(state.lookups, { recalls: 2, search: 1, trace: 1 })
+
+  // A new step rebuilds the guard counters but not the session tally.
+  const store = { nodesForSession: () => [] }
+  const next = gate.planStep({ store, sessionId: 's1', spaceId: 'ws:proj', turn: 1, step: 2, now: NOW })
+  assert.equal(next.state, state, 'the same session state object is reused')
+  assert.deepEqual(state.lookups, { recalls: 2, search: 1, trace: 1 })
+  gate.forget()
+})
+
+await test('a fresh session starts its tally at zero', () => {
+  const gate = createGate(() => ({}))
+  assert.deepEqual(gate.stateOf('s2', 'ws:other').lookups, { recalls: 0, search: 0, trace: 0 })
+})
+
+await test('a space change keeps the session tally', () => {
+  const gate = createGate(() => ({}))
+  const before = gate.stateOf('s3', 'session:s3')
+  gate.recordLookup(before, 'memory_recall')
+  const after = gate.stateOf('s3', 'ws:proj')
+  assert.notEqual(after, before, 'a space change rebuilds the guard state')
+  assert.deepEqual(after.lookups, { recalls: 1, search: 0, trace: 0 })
+})
+
 await test('trace budgets use a sliding step window, not turn boundaries', () => {
   const cfg = {
     tieringEnabled: true,

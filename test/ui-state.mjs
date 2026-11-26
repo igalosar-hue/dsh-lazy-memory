@@ -86,6 +86,26 @@ test('index line, budgets and settings are reported', () => {
   assert.equal(state.budgets.step, 4)
 })
 
+test('session lookup totals are reported and independent of the window counters', () => {
+  const state = build({
+    gateState: {
+      guard: {
+        step: 4, windowSteps: 8,
+        windows: { recalls: [{ step: 4, value: 1 }], traceNodes: [{ step: 4, value: 3 }] },
+      },
+      lookups: { recalls: 12, search: 5, trace: 7 },
+    },
+  })
+  assert.deepEqual(state.budgets.totalLookups, { recalls: 12, search: 5, trace: 7 })
+  // The per-step counters stay as they were; the tally does not overwrite them.
+  assert.equal(state.budgets.recallsThisWindow, 1)
+  assert.equal(state.budgets.traceNodesThisWindow, 3)
+})
+
+test('session lookup totals default to zero when the gate has no tally yet', () => {
+  assert.deepEqual(build().budgets.totalLookups, { recalls: 0, search: 0, trace: 0 })
+})
+
 test('node rows carry display fields, index membership and previews', () => {
   const state = build()
   const first = state.nodes.find(n => n.id === 'n00001')

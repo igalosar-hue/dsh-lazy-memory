@@ -55,7 +55,7 @@ to 4000 characters.
 
 Human surface: `/lazymemory status`, `index`, `maintain`, `swap <id>`,
 `promote <id>`, `forget <block|memory> <id>`, `export`, `import <json>`,
-`adopt`, `help`.
+`backfill [--apply]`, `adopt`, `help`.
 `/lazymemory` is the only registered command; the former `/memory` alias was removed.
 
 ## Configuration
@@ -133,8 +133,13 @@ session can see. A session with no known folder falls back to `session:<id>`,
 which is what every session used to get — that fallback was the default, so
 cross-session sharing was unreachable and the reserved external index slot could
 never select anything. Nodes already stored under `session:<id>` remain visible
-to their owning session (`visibleInSpace`) rather than being dropped on upgrade;
-`/lazymemory adopt` re-tags a whole document into the current space.
+to their owning session (`visibleInSpace`) rather than being dropped on upgrade.
+They are also re-homed on load by `lib/backfill.js`: each legacy node is rewritten
+into the `ws:` space of its owning session's recorded directory. Only sessions with
+a resolvable directory move, so different folders are never merged and an unknown
+session keeps its private space. `/lazymemory backfill [--apply]` runs the same
+migration on demand, and `/lazymemory adopt` re-tags a whole document into the
+current space.
 
 ## Tiered memory
 
@@ -156,6 +161,12 @@ predicted value is low. Every give-up writes a `trace_failures` record and bumps
 `missCount` on visited nodes — local usage signals for later cleanup; nothing is
 deleted automatically. When both desire and predicted value are bucket 3,
 `memory_trace` uses a bounded full scan instead of a chain.
+
+Separate from those per-step budgets, the gate keeps a **cumulative per-session
+lookup tally** — how many times `memory_recall`, `memory_search`, and
+`memory_trace` have actually run. It never resets on a step boundary or a space
+change, and the Memory view shows it as "session lookups" alongside the live
+window counts, so the panel can distinguish current pressure from total usage.
 
 Importance is also a bucket 0–3, with a deterministic mechanical floor computed
 from recency, incoming references, re-injection count, and whether another node

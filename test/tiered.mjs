@@ -845,4 +845,59 @@ await test('memory_trace returns a resumable shortlist when the walk dead-ends',
   assert.deepEqual(misses, ['n00001'])
 })
 
+await test('each lookup tool reports one invocation to the session tally seam', async () => {
+  const { createTieredTools } = await import('../lib/tiered-tools.js')
+  const mkNode = (id) => normalizeNode({
+    id, kind: 'fact', scope: 'session', sessionId: 's-me', body: `body ${id}`,
+    title: id, abstract: id, tags: ['alpha'], tier: 'short',
+    createdAt: 1, lastAccessedAt: 1, importance: 1,
+  }, id)
+  const head = mkNode('n00001')
+  const map = new Map([[head.id, head]])
+  const store = {
+    getNode: id => map.get(id),
+    listNodes: () => [...map.values()],
+    nodesForSession: () => [...map.values()],
+    touchNode: async id => map.get(id),
+    bumpMiss: async () => {},
+    recordTraceFailure: async () => {},
+  }
+  const counted = []
+  const tools = createTieredTools({
+    resolveStore: async () => store,
+    config: () => ({ ...DEFAULTS, tieringEnabled: true }),
+    spaceIdOf: () => 'ws:proj',
+    sessionSeenOf: () => ({}),
+    recordLookupOf: (_session, name) => counted.push(name),
+  })
+  const exec = { agent: { session: { id: 's-me' } } }
+  await tools.find(t => t.name === 'memory_search').execute({ query: 'alpha' }, exec)
+  await tools.find(t => t.name === 'memory_recall').execute({ id: 'n00001' }, exec)
+  await tools.find(t => t.name === 'memory_trace').execute({ desire: 0, startId: 'n00001' }, exec)
+  assert.deepEqual(counted, ['memory_search', 'memory_recall', 'memory_trace'])
+})
+
+await test('a throwing tally seam never fails a lookup tool', async () => {
+  const { createTieredTools } = await import('../lib/tiered-tools.js')
+  const n = normalizeNode({
+    id: 'n00001', kind: 'fact', scope: 'session', sessionId: 's-me', body: 'body',
+    title: 'alpha', tags: ['alpha'], tier: 'short', createdAt: 1, lastAccessedAt: 1, importance: 1,
+  }, 'n00001')
+  const store = {
+    getNode: id => (id === n.id ? n : undefined),
+    listNodes: () => [n], nodesForSession: () => [n],
+    touchNode: async () => n, bumpMiss: async () => {}, recordTraceFailure: async () => {},
+  }
+  const tools = createTieredTools({
+    resolveStore: async () => store,
+    config: () => ({ ...DEFAULTS, tieringEnabled: true }),
+    spaceIdOf: () => 'ws:proj', sessionSeenOf: () => ({}),
+    recordLookupOf: () => { throw new Error('telemetry down') },
+  })
+  const exec = { agent: { session: { id: 's-me' } } }
+  const result = await tools.find(t => t.name === 'memory_search').execute({ query: 'alpha' }, exec)
+  assert.doesNotThrow(() => result.text)
+  assert.match(result.text, /n00001/)
+})
+
 console.log(`\n${passed} tiered checks passed`)

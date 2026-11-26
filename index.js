@@ -24,13 +24,14 @@ import { createTieredTools } from './lib/tiered-tools.js'
 import { installCompactionPatch } from './lib/compaction-engine.js'
 import { engineConfigFromSettings, effectiveTokenCap, withTokenCap, resolveContextWindow } from './lib/compaction-policy.js'
 import { buildIndex, buildIndexMessage, buildReminderMessage, renderEmptyIndexText, indexDecision, maturityOf } from './lib/tiered.js'
-import { deriveMetadata, spaceIdFor, visibleInSpace, effectiveImportance, addLink, planRelatedLinks } from './lib/nodes.js'
+import { deriveMetadata, spaceIdFor, visibleInSpace, effectiveImportance, addLink, planRelatedLinks, sessionDirectoryOf } from './lib/nodes.js'
 import { createGate, guardLookup, settleTrace } from './lib/gate.js'
 import { planExpiry, applyExpiry } from './lib/gc.js'
 import { readSessionSeen, touchSessionSeen } from './lib/session-seen.js'
 import { planBatches, planStepWindow, readWindow } from './lib/batching.js'
 import { analyze, renderMaintenanceReport } from './lib/maintenance.js'
 import { exportDocument, normalizeDocument, adoptSpace, applyDocument } from './lib/portability.js'
+import { planBackfill, applyBackfill, isLegacySpace } from './lib/backfill.js'
 import { registerUIRoutes } from './lib/ui-routes.js'
 import { liveSettings } from './lib/settings.js'
 import { estimateTokens } from './lib/util.js'
@@ -125,7 +126,7 @@ export async function apply(ctx, rawConfig) {
   // ephemeral per session and discarded on unload; nothing is written to the log.
   const gate = createGate(() => settings)
   /** Resolve the portable space identity for a live session. */
-  const spaceOf = (session) => spaceIdFor(session, settings, (s) => sessionDirectory(ctx, s))
+  const spaceOf = (session) => spaceIdFor(session, settings, directoryOfSession)
   /**
    * Resolve the space identity for a bare session id. Compaction hands us an id
    * rather than a live session, and a synthetic `{ id }` has no working
@@ -143,7 +144,107 @@ export async function apply(ctx, rawConfig) {
       : undefined
     return match === undefined ? spaceOf({ id: sessionId }) : spaceOf(match)
   }
+  /**
+   * Re-home legacy `session:<id>` nodes into the folder space their session ran in.
+   *
+   * Runs once at startup and on demand via `/lazymemory backfill`. Only nodes
+   * whose owning session has a recorded directory move, so sessions from
+   * different folders are never merged and unknown sessions keep their private
+   * space instead of being guessed into the wrong one.
+   * @param {object} options - run controls.
+   * @param {boolean} options.apply - write the plan instead of only counting it.
+   * @param {boolean} [options.quiet] - suppress the info log for a no-op run.
+   * @returns {Promise<{moved: number, skipped: number, spaces: number}>} counts.
+   */
+  async function runBackfill({ apply, quiet = false }) {
+    const store = await hub.openHome()
+    // The pure planner takes a synchronous reader, so resolve every distinct
+    // legacy owner's directory first and hand it a map lookup.
+    const owners = new Set()
+    for (const node of store.listNodes()) {
+      if (isLegacySpace(node.spaceId) && node.scope !== 'permanent') owners.add(String(node.sessionId ?? ''))
+    }
+    const directories = new Map()
+    for (const owner of owners) {
+      if (owner === '') continue
+      directories.set(owner, await directoryOfSessionId(owner))
+    }
+    const plan = planBackfill(store.listNodes(), id => directories.get(id) ?? '')
+    if (!apply) return { moved: plan.moves.length, skipped: plan.skipped, spaces: plan.spaces }
+    const applied = await applyBackfill(store, plan.moves)
+    if (!quiet && applied.moved > 0) {
+      info(`backfilled ${applied.moved} legacy node(s) into ${applied.spaces} folder space(s)`)
+    }
+    return { moved: applied.moved, skipped: plan.skipped, spaces: applied.spaces }
+  }
+
   ctx.effect(() => () => gate.forget())
+
+  /**
+   * Resolve the recorded working directory for any session id, live or not.
+   *
+   * The live `workingDirectory` service only knows live sessions, but a backfill
+   * must re-home nodes from sessions that ended long ago. Persisted session
+   * headers carry the same `cwd` the service would project, so they are the
+   * fallback source. The map is built once per call site and cached briefly,
+   * because `sessionPersistence.list()` reads every stored header.
+   * @param {string} sessionId - session identity.
+   * @returns {Promise<string>} the absolute directory, or `''`.
+   */
+  async function directoryOfSessionId(sessionId) {
+    const id = String(sessionId ?? '')
+    if (id === '') return ''
+    let live
+    try { live = ctx.sessions?.get?.(id) } catch { live = undefined }
+    if (live !== undefined) {
+      const directory = sessionDirectory(ctx, live)
+      if (directory !== '') return directory
+    }
+    const persisted = await persistedDirectories()
+    return persisted.get(id) ?? ''
+  }
+
+  /** Cached `sessionId -> cwd` map read from stored session headers. */
+  let persistedCache = { at: 0, map: new Map() }
+  /**
+   * Synchronous directory reader for the write path.
+   *
+   * `spaceOf` is called on every turn and cannot await, but the live session
+   * object frequently carries no header, which is exactly why new nodes kept
+   * landing in private `session:<id>` spaces. The cache is warmed at load, so
+   * this lookup answers from memory without touching persistence.
+   * @param {any} session - live session.
+   * @returns {string} the directory, or `''`.
+   */
+  function directoryOfSession(session) {
+    const direct = sessionDirectory(ctx, session)
+    if (direct !== '') return direct
+    const id = session?.id === undefined || session?.id === null ? '' : String(session.id)
+    return id === '' ? '' : (persistedCache.map.get(id) ?? '')
+  }
+  /**
+   * Read every stored session header once and index its `cwd`.
+   * @returns {Promise<Map<string, string>>} session id to directory.
+   */
+  async function persistedDirectories() {
+    const now = Date.now()
+    if (now - persistedCache.at < 30_000) return persistedCache.map
+    const map = new Map()
+    try {
+      const service = typeof ctx.get === 'function' ? ctx.get('sessionPersistence') : undefined
+      const snapshots = typeof service?.list === 'function' ? await service.list() : []
+      for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
+        const header = snapshot?.header
+        const id = header?.id === undefined || header?.id === null ? '' : String(header.id)
+        const cwd = typeof header?.cwd === 'string' ? header.cwd : ''
+        if (id !== '' && cwd !== '') map.set(id, cwd)
+      }
+    } catch (error) {
+      warn(`could not read stored session directories: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    persistedCache = { at: now, map }
+    return map
+  }
 
   // Local maintenance on load: report-only unless explicitly opted in. No model
   // call, so it cannot fail the row or add latency beyond a graph scan.
@@ -842,6 +943,14 @@ export async function apply(ctx, rawConfig) {
           const state = gate.stateOf(sessionId, spaceOf(session))
           settleTrace({ state: state.guard, visited })
         },
+        // Cumulative per-session lookup tally for the UI. Resolved lazily so it
+        // always reaches the state object the guard is charging, including after
+        // a step boundary rebuilds the per-step guard counters.
+        recordLookupOf: (session, name) => {
+          const sessionId = String(session?.id ?? '')
+          if (sessionId === '') return
+          gate.recordLookup(gate.stateOf(sessionId, spaceOf(session)), name)
+        },
       }),
     ]
     const disposers = definitions.map(definition => ctx.tools.register(definition))
@@ -1026,6 +1135,18 @@ export async function apply(ctx, rawConfig) {
       const counts = await applyDocument(store, doc)
       return { kind: 'success', text: `Imported ${counts.nodes} node(s), ${counts.blocks} block(s), ${counts.memories} memory/memories.` }
     }
+    if (action === 'backfill') {
+      const apply = parts.includes('--apply')
+      const report = await runBackfill({ apply })
+      const lines = [
+        `Backfill ${apply ? 'applied' : 'dry run'}: ${report.moved} node(s) in ${report.spaces} folder space(s)`,
+      ]
+      if (report.skipped > 0) {
+        lines.push(`${report.skipped} legacy node(s) left alone: their session has no recorded working directory.`)
+      }
+      if (!apply && report.moved > 0) lines.push('Preview only: pass --apply to rewrite these spaces.')
+      return { kind: 'success', text: lines.join('\n') }
+    }
     if (action === 'adopt') {
       const session = agent?.session
       if (session === undefined || session === null) throw new Error('adopt needs a live session')
@@ -1043,7 +1164,7 @@ export async function apply(ctx, rawConfig) {
     if (action === 'help') {
       return {
         kind: 'success',
-        text: 'usage: /lazymemory status | index | maintain | swap <id> | promote <id> | forget <block|memory> <id> | export | import <json> | adopt | help',
+        text: 'usage: /lazymemory status | index | maintain | swap <id> | promote <id> | forget <block|memory> <id> | export | import <json> | backfill [--apply] | adopt | help',
       }
     }
     throw new Error(`unknown action '${action}'; try /lazymemory status`)
@@ -1057,7 +1178,9 @@ export async function apply(ctx, rawConfig) {
     name: 'lazy-memory-ui-routes',
     inject: ['webServer', 'sessions', 'agents'],
     apply(webCtx) {
-      const directoryOf = (session) => sessionDirectory(webCtx, session)
+      // The hardened resolver also consults stored session headers, so the panel
+      // resolves the same folder space the write path does.
+      const directoryOf = (session) => directoryOfSession(session)
       webCtx.effect(() => registerUIRoutes(webCtx, {
         config: () => settings,
         storeFor: (session) => hub.resolve(session),
@@ -1067,6 +1190,28 @@ export async function apply(ctx, rawConfig) {
     },
   })
 
+  // Warm the stored-directory cache before anything writes. `spaceOf` runs on
+  // every turn and cannot await, so without this a session whose live object
+  // carries no header keeps resolving to a private `session:<id>` space — which
+  // is what made new memory invisible to the rest of the folder.
+  try {
+    await persistedDirectories()
+  } catch (error) {
+    warn(`could not warm stored session directories: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  // One-time legacy re-home: a store written before folder spaces existed is
+  // full of `session:<id>` spaces, which the visibility rule deliberately hides
+  // from neighbours. Doing this on load makes the shared folder memory actually
+  // shared without the user having to know the command exists.
+  if (settings.legacyBackfillOnLoad !== false) {
+    try {
+      await runBackfill({ apply: true })
+    } catch (error) {
+      warn(`legacy space backfill failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
   info(`ready; store ${hub.describe()}`)
 }
 
@@ -1074,20 +1219,11 @@ export async function apply(ctx, rawConfig) {
  * Read a session's effective working directory.
  * @param {any} ctx - plugin context.
  * @param {any} session - live session.
+ * @param {any} [service] - pre-resolved `workingDirectory` service.
  * @returns {string} the absolute directory, or `''` when it cannot be known.
  */
-function sessionDirectory(ctx, session) {
-  const service = typeof ctx?.get === 'function' ? ctx.get('workingDirectory') : undefined
-  if (service !== undefined && service !== null && typeof service.get === 'function') {
-    try {
-      const directory = service.get(session)
-      if (typeof directory === 'string' && directory !== '') return directory
-    } catch {
-      // Fall through to the stored header: a disposed or foreign session is not fatal.
-    }
-  }
-  const stored = session?.header?.cwd ?? session?.meta?.cwd
-  return typeof stored === 'string' ? stored : ''
+function sessionDirectory(ctx, session, service) {
+  return sessionDirectoryOf(ctx, session, service)
 }
 
 /**

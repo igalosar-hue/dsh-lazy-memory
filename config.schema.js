@@ -117,6 +117,8 @@ export const Config = z.object({
   // automatically; clearing memory is always an explicit user/tool action.
   maintenanceOnLoad: z.boolean().default(true)
     .description('Print a cheap, read-only maintenance summary on load. Never deletes.'),
+  legacyBackfillOnLoad: z.boolean().default(true)
+    .description('Re-home legacy per-session memory into its folder space on load, so one workspace sees its own history. Never merges different folders.'),
   maintenanceReportLimit: z.number().default(100).volatile()
     .description('Maximum ids listed in a maintenance report.'),
   gcEnabled: z.boolean().default(false).volatile()
