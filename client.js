@@ -696,25 +696,22 @@ const VIEW_CSS = `
 .lm-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .lm-filters input, .lm-filters select { font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
 .lm-filters input { flex: 1 1 140px; min-width: 100px; }
-.lm-grid { display: grid; grid-auto-flow: column; grid-auto-columns: 158px; gap: 6px; height: 112px; overflow-x: auto; overflow-y: hidden; padding: 2px 2px 6px; align-items: stretch; }
-.lm-card-node { cursor: pointer; display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 6px 8px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); border-left-width: 4px; background: var(--dsw-alias-bg-base); font-size: 12px; overflow: hidden; }
-.lm-card-node:hover { border-color: var(--dsw-alias-brand-primary); }
-.lm-card-node:focus-visible { outline: 1px solid var(--dsw-alias-brand-primary); outline-offset: -1px; }
-.lm-card-node-selected { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-layer-2); }
-.lm-block-value-0 { border-left-color: var(--dsw-alias-label-tertiary); }
-.lm-block-value-1 { border-left-color: var(--dsw-alias-brand-primary); }
-.lm-block-value-2 { border-left-color: var(--dsw-alias-state-warn-primary); }
-.lm-block-value-3 { border-left-color: var(--dsw-alias-state-error-primary, var(--dsw-alias-state-warn-primary)); }
-.lm-block-tier-short { background: var(--dsw-alias-bg-base); }
-.lm-block-tier-long { background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); }
-.lm-block-tier-archived { background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base)); opacity: 0.75; }
-.lm-block-scope-own { border-left-color: var(--dsw-alias-brand-primary); }
-.lm-block-scope-workspace { border-left-color: var(--dsw-alias-state-warn-primary); }
-.lm-block-scope-global { border-left-color: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
-.lm-card-top { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.lm-card-id { font-family: monospace; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
-.lm-card-abstract { font-size: 11px; line-height: 1.3; max-height: 2.6em; overflow: hidden; }
-.lm-card-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 10px; color: var(--dsw-alias-label-secondary); }
+.lm-grid { display: grid; grid-template-rows: repeat(7, 30px); grid-auto-flow: column; grid-auto-columns: 30px; gap: 3px; width: 100%; overflow-x: auto; overflow-y: hidden; padding: 2px 2px 6px; }
+.lm-card-node { cursor: pointer; width: 30px; height: 30px; border-radius: 5px; border: 0.5px solid var(--dsw-alias-border-l4); padding: 0; }
+.lm-card-node:hover { border-color: var(--dsw-alias-brand-primary); transform: scale(1.08); }
+.lm-card-node:focus-visible { outline: 1px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.lm-card-node-selected { border: 2px solid var(--dsw-alias-brand-primary); box-shadow: 0 0 0 1px var(--dsw-alias-bg-base); }
+.lm-block-value-0 { background: var(--dsw-alias-label-tertiary); }
+.lm-block-value-1 { background: var(--dsw-alias-brand-primary); }
+.lm-block-value-2 { background: var(--dsw-alias-state-warn-primary); }
+.lm-block-value-3 { background: var(--dsw-alias-state-error-primary, var(--dsw-alias-state-warn-primary)); }
+.lm-block-tier-short { background: var(--dsw-alias-brand-primary); }
+.lm-block-tier-long { background: var(--dsw-alias-state-warn-primary); }
+.lm-block-tier-archived { background: var(--dsw-alias-label-tertiary); opacity: 0.7; }
+.lm-block-scope-own { background: var(--dsw-alias-brand-primary); }
+.lm-block-scope-workspace { background: var(--dsw-alias-state-warn-primary); }
+.lm-block-scope-global { background: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
+.lm-card-top, .lm-card-abstract, .lm-card-foot { display: none; }
 .lm-more { font-size: 11px; color: var(--dsw-alias-label-tertiary); padding: 4px 2px; }
 .lm-pill { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); }
 .lm-pill-short { color: var(--dsw-alias-brand-primary); }
@@ -1167,39 +1164,22 @@ function NodesTable({ t, state, selectedId, onSelect }) {
         onChange: (event) => setColorBy(event.target.value),
       }, options(colorBy, ['value', 'tier', 'scope'], v => t(`viewColor${v.charAt(0).toUpperCase()}${v.slice(1)}`))),
       h('span', { className: 'lm-hint' }, t('viewShown', { shown: shown.length, total: all.length }))),
-    h('div', { className: 'lm-grid' }, shown.map(node => {
-      const selected = node.id === selectedId
-      const origin = node.origin ?? 'own'
-      const abstract = node.abstract || node.title || (node.body ?? '').slice(0, 120)
-      const tags = node.tags ?? []
-      const top = h('div', { className: 'lm-card-top' },
-        h('span', { className: `lm-pill lm-pill-${node.tier}` }, t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`)),
-        h('span', { className: `lm-scope lm-scope-${origin}` }, t(`viewScope${origin.charAt(0).toUpperCase()}${origin.slice(1)}`)),
-        node.external ? h('span', { className: 'lm-external', title: t('viewExternal') }, t('viewExternal')) : null,
-        node.pinned ? h('span', { className: 'lm-pin', title: t('viewPinned') }, t('viewPinned')) : null,
-        h('span', { className: 'lm-card-id' }, node.id))
-      const foot = h('div', { className: 'lm-card-foot' },
-        h('span', null, t('viewCardValue', { value: node.value ?? 0 })),
-        h('span', null, formatAge(node.ageMs, t)),
-        tags.slice(0, 3).map(tag => h('span', { key: tag, className: 'lm-tag' }, tag)),
-        tags.length > 3 ? h('span', { className: 'lm-tag' }, `+${tags.length - 3}`) : null)
-      return h('div', {
-        key: node.id,
-        className: `lm-card-node ${colorClassOf(node)}${selected ? ' lm-card-node-selected' : ''}`,
-        tabIndex: 0,
-        role: 'button',
-        title: tooltipOf(node),
-        'aria-label': tooltipOf(node),
-        'aria-selected': selected,
-        onClick: () => onSelect(node.id),
-        onKeyDown: (event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            onSelect(node.id)
-          }
-        },
-      }, top, h('div', { className: 'lm-card-abstract' }, abstract), foot)
-    })),
+    h('div', { className: 'lm-grid' }, shown.map(node => h('div', {
+      key: node.id,
+      className: `lm-card-node ${colorClassOf(node)}${node.id === selectedId ? ' lm-card-node-selected' : ''}`,
+      tabIndex: 0,
+      role: 'button',
+      title: tooltipOf(node),
+      'aria-label': tooltipOf(node),
+      'aria-selected': node.id === selectedId,
+      onClick: () => onSelect(node.id),
+      onKeyDown: (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onSelect(node.id)
+        }
+      },
+    }))),
     sorted.length > shown.length
       ? h('div', { className: 'lm-more' }, t('viewMore', { count: sorted.length - shown.length }))
       : null)
