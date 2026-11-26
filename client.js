@@ -269,6 +269,8 @@ const TEXT = {
     viewColorValue: 'Value',
     viewColorTier: 'Tier',
     viewColorScope: 'Scope',
+    viewColorLegend: 'green short · yellow long · grey archived · 🌐 global',
+    viewColorLegendTitle: 'Default color = tier. The globe marks a global (permanent) node; hover any square for details.',
     viewFilterAll: 'All',
     viewSortValue: 'Value',
     viewSortAge: 'Newest',
@@ -543,6 +545,8 @@ const TEXT = {
     viewColorValue: '价值',
     viewColorTier: '层级',
     viewColorScope: '作用域',
+    viewColorLegend: '绿=短期 · 黄=长期 · 灰=归档 · 🌐=全局',
+    viewColorLegendTitle: '默认按层级着色；🌐 表示全局（永久）节点；悬停方块查看详情。',
     viewFilterAll: '全部',
     viewSortValue: '价值',
     viewSortAge: '最新',
@@ -705,12 +709,14 @@ const VIEW_CSS = `
 .lm-block-value-1 { background: var(--dsw-alias-brand-primary); }
 .lm-block-value-2 { background: var(--dsw-alias-state-warn-primary); }
 .lm-block-value-3 { background: var(--dsw-alias-state-error-primary, var(--dsw-alias-state-warn-primary)); }
-.lm-block-tier-short { background: var(--dsw-alias-brand-primary); }
-.lm-block-tier-long { background: var(--dsw-alias-state-warn-primary); }
-.lm-block-tier-archived { background: var(--dsw-alias-label-tertiary); opacity: 0.7; }
+.lm-block-tier-short { background: var(--dsw-alias-state-success-primary, #22c55e); }
+.lm-block-tier-long { background: var(--dsw-alias-state-warn-primary, #eab308); }
+.lm-block-tier-archived { background: var(--dsw-alias-label-tertiary, #6b7280); opacity: 0.7; }
 .lm-block-scope-own { background: var(--dsw-alias-brand-primary); }
 .lm-block-scope-workspace { background: var(--dsw-alias-state-warn-primary); }
 .lm-block-scope-global { background: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
+.lm-block-global { position: relative; }
+.lm-global-glyph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; pointer-events: none; text-shadow: 0 0 2px var(--dsw-alias-bg-base); }
 .lm-card-top, .lm-card-abstract, .lm-card-foot { display: none; }
 .lm-more { font-size: 11px; color: var(--dsw-alias-label-tertiary); padding: 4px 2px; }
 .lm-pill { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); }
@@ -1095,7 +1101,7 @@ function NodesTable({ t, state, selectedId, onSelect }) {
   const [scope, setScope] = React.useState('all')
   const [tier, setTier] = React.useState('all')
   const [sort, setSort] = React.useState('value')
-  const [colorBy, setColorBy] = React.useState('value')
+  const [colorBy, setColorBy] = React.useState('tier')
   const [limit, setLimit] = React.useState(120)
 
   const q = query.trim().toLowerCase()
@@ -1163,10 +1169,11 @@ function NodesTable({ t, state, selectedId, onSelect }) {
         value: colorBy, 'aria-label': t('viewColorBy'),
         onChange: (event) => setColorBy(event.target.value),
       }, options(colorBy, ['value', 'tier', 'scope'], v => t(`viewColor${v.charAt(0).toUpperCase()}${v.slice(1)}`))),
+      h('span', { className: 'lm-hint', title: t('viewColorLegendTitle') }, t('viewColorLegend')),
       h('span', { className: 'lm-hint' }, t('viewShown', { shown: shown.length, total: all.length }))),
     h('div', { className: 'lm-grid' }, shown.map(node => h('div', {
       key: node.id,
-      className: `lm-card-node ${colorClassOf(node)}${node.id === selectedId ? ' lm-card-node-selected' : ''}`,
+      className: `lm-card-node ${colorClassOf(node)}${node.scope === 'permanent' ? ' lm-block-global' : ''}${node.id === selectedId ? ' lm-card-node-selected' : ''}`,
       tabIndex: 0,
       role: 'button',
       title: tooltipOf(node),
@@ -1179,7 +1186,7 @@ function NodesTable({ t, state, selectedId, onSelect }) {
           onSelect(node.id)
         }
       },
-    }))),
+    }, node.scope === 'permanent' ? h('span', { className: 'lm-global-glyph', 'aria-hidden': true }, '🌐') : null))),
     sorted.length > shown.length
       ? h('div', { className: 'lm-more' }, t('viewMore', { count: sorted.length - shown.length }))
       : null)

@@ -226,6 +226,42 @@ check('the memory view renders loaded state across all cards', () => {
   }
 })
 
+check('global nodes render a globe glyph on their square', () => {
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const state = {
+    ok: true,
+    session: { id: 's2', shortId: 's2', cwd: null },
+    settings: { distillMode: 'rules' },
+    totals: { nodes: 1, blocks: 0, pinned: 0, tokens: 1 },
+    tiers: { short: 1, long: 0, archived: 0 },
+    tierTokens: { short: 1, long: 0, archived: 0 },
+    index: { lines: 0, tokens: 0, hidden: 1, text: '', regime: 'cold', externalCap: 0 },
+    budgets: {},
+    nodes: [{
+      id: 'g1', tier: 'short', value: 3, importance: 3, pinned: false,
+      abstract: 'global fact', title: '', tags: [], body: 'global body',
+      ageMs: 1000, source: null, bodyTruncated: false, inIndex: false,
+      kind: 'fact', scope: 'permanent', origin: 'global', external: false,
+      accessCount: 1, missCount: 0, injectCount: 0,
+    }],
+    blocks: [],
+    maintenance: { counts: {}, pruneCandidates: [], orphans: [], protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [] },
+  }
+  useStateOverrides = [0, state, null, false, null, false, null, null, false]
+  useStateIndex = 0
+  try {
+    const tree = flatten(view.component({ sessionId: 's2' }))
+    assert(tree.text.includes('🌐'), 'global node square was missing its globe glyph')
+    const glyphProps = tree.props.filter(props => props.className === 'lm-global-glyph')
+    assert(glyphProps.length === 1, `expected exactly one globe glyph, got ${glyphProps.length}`)
+    const squareProps = tree.props.find(props => typeof props.className === 'string' && props.className.includes('lm-block-global'))
+    assert(squareProps !== undefined, 'global node square was missing the lm-block-global class')
+  } finally {
+    useStateOverrides = null
+    useStateIndex = 0
+  }
+})
+
 check('a missing form still renders the unavailable notice', () => {
   const tree = flatten(component({ view: 'page' }))
   assert(tree.text.join(' ').includes('请先启用插件'), 'no unavailable notice')
