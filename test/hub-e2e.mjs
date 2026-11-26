@@ -68,6 +68,44 @@ if (sqliteModule() === undefined) {
     assert.equal(store.findNodeByWindow('session-a', 0, 5), undefined)
   })
 
+  await test('two sessions in one folder share memory under the default scope', async () => {
+    // The shipped default is `memoryScope: 'home'` with no `memorySpaceId`.
+    // Regression: that combination resolved every session to its own
+    // `session:<id>` space, so a neighbour's nodes were filtered out before the
+    // index was even built and workspace sharing never happened.
+    const project = path.join(dir, 'proj')
+    const mkdirSync = (await import('node:fs')).mkdirSync
+    mkdirSync(project, { recursive: true })
+    const sharedHub = createStoreHub({
+      ctx: {},
+      settings: { storageBackend: '', memoryScope: 'home', memorySpaceId: '' },
+      warn,
+      sessionDirectory: (session) => session?.header?.cwd ?? '',
+    })
+    const { spaceIdFor } = await import('../lib/nodes.js')
+    const dirOf = (session) => session?.header?.cwd ?? ''
+    const a = { id: 'shared-a', header: { cwd: project } }
+    const b = { id: 'shared-b', header: { cwd: project } }
+    const spaceA = spaceIdFor(a, { memoryScope: 'home', memorySpaceId: '' }, dirOf)
+    const spaceB = spaceIdFor(b, { memoryScope: 'home', memorySpaceId: '' }, dirOf)
+    assert.equal(spaceA, spaceB, 'one folder resolves to one space')
+    assert.match(spaceA, /^ws:/, 'the default resolves a folder space, not session:')
+
+    const store = await sharedHub.resolve(a)
+    await store.addNode({
+      body: 'a finding the neighbour needs', kind: 'fact', tier: 'short',
+      scope: 'session', sessionId: 'shared-a', spaceId: spaceA, title: 'finding',
+    })
+    const seenByB = store.nodesForSession('shared-b', spaceB)
+    assert.equal(seenByB.length, 1, "B sees A's node in the same folder")
+    // A different folder stays isolated.
+    const elsewhere = { id: 'shared-c', header: { cwd: path.join(dir, 'other') } }
+    const spaceC = spaceIdFor(elsewhere, { memoryScope: 'home', memorySpaceId: '' }, dirOf)
+    assert.notEqual(spaceC, spaceA)
+    assert.equal(store.nodesForSession('shared-c', spaceC).length, 0, 'another folder does not see it')
+    await sharedHub.closeAll()
+  })
+
   await hub.closeAll()
   if (previousHome === undefined) delete process.env.DSH_HOME
   else process.env.DSH_HOME = previousHome

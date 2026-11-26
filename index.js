@@ -21,11 +21,11 @@ import { deterministicDistill, importanceFromText } from './lib/distill-rules.js
 import { renderEmptySnapshotText, SOURCE_KIND } from './lib/payload.js'
 import { createToolDefinitions, renderStatusText } from './lib/tools.js'
 import { createTieredTools } from './lib/tiered-tools.js'
-import { installCompactionPatch, enginePatched } from './lib/compaction-engine.js'
+import { installCompactionPatch } from './lib/compaction-engine.js'
 import { engineConfigFromSettings, effectiveTokenCap, withTokenCap, resolveContextWindow } from './lib/compaction-policy.js'
-import { buildIndex, buildIndexMessage, buildReminderMessage, renderEmptyIndexText, indexDecision } from './lib/tiered.js'
-import { deriveMetadata, spaceIdFor } from './lib/nodes.js'
-import { createGate, guardLookup } from './lib/gate.js'
+import { buildIndex, buildIndexMessage, buildReminderMessage, renderEmptyIndexText, indexDecision, maturityOf } from './lib/tiered.js'
+import { deriveMetadata, spaceIdFor, visibleInSpace, effectiveImportance, addLink, planRelatedLinks } from './lib/nodes.js'
+import { createGate, guardLookup, settleTrace } from './lib/gate.js'
 import { planExpiry, applyExpiry } from './lib/gc.js'
 import { readSessionSeen, touchSessionSeen } from './lib/session-seen.js'
 import { planBatches, planStepWindow, readWindow } from './lib/batching.js'
@@ -126,6 +126,23 @@ export async function apply(ctx, rawConfig) {
   const gate = createGate(() => settings)
   /** Resolve the portable space identity for a live session. */
   const spaceOf = (session) => spaceIdFor(session, settings, (s) => sessionDirectory(ctx, s))
+  /**
+   * Resolve the space identity for a bare session id. Compaction hands us an id
+   * rather than a live session, and a synthetic `{ id }` has no working
+   * directory, so the live session list is consulted first; an id that is not
+   * live keeps the legacy `session:<id>` space rather than guessing a folder.
+   * @param {string} sessionId - session identity.
+   * @returns {string} the space id, possibly empty.
+   */
+  const spaceForId = (sessionId) => {
+    if (sessionId === '') return ''
+    let live
+    try { live = ctx.sessions?.list?.() ?? [] } catch { live = [] }
+    const match = Array.isArray(live)
+      ? live.find(candidate => String(candidate?.id) === String(sessionId))
+      : undefined
+    return match === undefined ? spaceOf({ id: sessionId }) : spaceOf(match)
+  }
   ctx.effect(() => () => gate.forget())
 
   // Local maintenance on load: report-only unless explicitly opted in. No model
@@ -193,7 +210,12 @@ export async function apply(ctx, rawConfig) {
       },
       nodesFor(sessionId) {
         try {
-          return resolveCompactionStore(sessionId)?.nodesForSession(sessionId) ?? []
+          // The patch hands us an id, not a live session, so the space must be
+          // resolved from whatever session the id names. Passing a synthetic
+          // `{ id }` cannot reach a working directory and silently produced a
+          // `session:` space, which hid these nodes from the session's own
+          // folder-space index.
+          return resolveCompactionStore(sessionId)?.nodesForSession(sessionId, spaceForId(sessionId)) ?? []
         } catch {
           return []
         }
@@ -202,13 +224,13 @@ export async function apply(ctx, rawConfig) {
         if (settings.compactStoreRegion !== true) return
         const target = resolveCompactionStore(sessionId)
         if (target === null) return
-        const meta = deriveMetadata(text)
+        const meta = deriveMetadata(text, { tagMinLength: settings.tagMinLength })
         await target.addNode({
           prefix: 'n',
           kind: 'episode',
           scope: sessionId === '' ? 'permanent' : 'session',
           sessionId,
-          spaceId: sessionId === '' ? '' : spaceOf({ id: sessionId }),
+          spaceId: sessionId === '' ? '' : spaceForId(sessionId),
           tier: 'short',
           title: meta.title,
           abstract: meta.abstract,
@@ -398,7 +420,7 @@ export async function apply(ctx, rawConfig) {
    * @returns {Promise<any|undefined>} the node.
    */
   async function createEpisodeNode(prepared, target, text, block) {
-    const meta = deriveMetadata(text)
+    const meta = deriveMetadata(text, { tagMinLength: settings.tagMinLength })
     // Serialize the whole read→write→link sequence per store. Concurrent tasks
     // must not both read the same newest episode: the second `next` write would
     // clobber the first and break the chain.
@@ -432,6 +454,22 @@ export async function apply(ctx, rawConfig) {
       if (prior !== undefined && settings.autoLinkTurns) {
         await target.putNode({ ...prior, links: { ...(prior.links ?? {}), next: node.id } })
         await target.putNode({ ...node, links: { ...(node.links ?? {}), prev: prior.id } })
+      }
+      // Tag-based `related` edges give traversal real branches: without them the
+      // store is only a chronological linked list and rankFrontier never has a
+      // choice to make. Bound the fan-out so a common tag cannot turn the graph
+      // into a hub. Reciprocal edges make a node reachable from either side.
+      if (settings.autoRelatedLinks !== false) {
+        const candidates = target.listNodes().filter(candidate => candidate.id !== node.id)
+        const related = planRelatedLinks({ node, candidates, max: settings.relatedLinksMax ?? 3 })
+        for (const id of related) {
+          const other = target.getNode(id)
+          if (other === undefined) continue
+          addLink(node, 'related', id)
+          addLink(other, 'related', node.id)
+          await target.putNode(other)
+        }
+        if (related.length > 0) await target.putNode(node)
       }
       return node
     })
@@ -697,13 +735,7 @@ export async function apply(ctx, rawConfig) {
       config: settings,
       externalMaxNodes: settings.indexExternalMaxNodes,
       externalMaxRatio: settings.indexExternalMaxRatio,
-      maturity: {
-        coldOwnMax: settings.indexColdOwnMax,
-        matureOwnMin: settings.indexMatureOwnMin,
-        coldMaxNodes: settings.indexColdMaxNodes,
-        coldRatio: settings.indexColdMaxRatio,
-        matureMaxNodes: settings.indexMatureMaxNodes,
-      },
+      maturity: maturityOf(settings),
     })
     const previous = injectionState.get(sessionId)
     const messages = []
@@ -802,6 +834,14 @@ export async function apply(ctx, rawConfig) {
         sessionSeq: (id, liveSession) => (liveSession && String(liveSession.id) === String(id) && typeof liveSession.seq === 'number' ? liveSession.seq : undefined),
         spaceIdOf: (session) => spaceOf(session),
         sessionSeenOf: (target) => readSessionSeen(target),
+        // Refund the unused part of a trace's up-front hop charge. Resolved lazily
+        // so the seam never captures a stale session state object.
+        settleTraceOf: (session, visited) => {
+          const sessionId = String(session?.id ?? '')
+          if (sessionId === '') return
+          const state = gate.stateOf(sessionId, spaceOf(session))
+          settleTrace({ state: state.guard, visited })
+        },
       }),
     ]
     const disposers = definitions.map(definition => ctx.tools.register(definition))
@@ -824,7 +864,7 @@ export async function apply(ctx, rawConfig) {
       const spaceId = spaceOf(execution?.agent?.session)
       const state = gate.stateOf(sessionId, spaceId)
       const args = execution?.arguments ?? {}
-      return guardLookup({ state: state.guard, name, args, focus: state.focus, cfg: settings })
+      return guardLookup({ state: state.guard, name, args, cfg: settings })
     })
   })
 
@@ -923,13 +963,7 @@ export async function apply(ctx, rawConfig) {
         config: settings,
         externalMaxNodes: settings.indexExternalMaxNodes,
         externalMaxRatio: settings.indexExternalMaxRatio,
-        maturity: {
-          coldOwnMax: settings.indexColdOwnMax,
-          matureOwnMin: settings.indexMatureOwnMin,
-          coldMaxNodes: settings.indexColdMaxNodes,
-          coldRatio: settings.indexColdMaxRatio,
-          matureMaxNodes: settings.indexMatureMaxNodes,
-        },
+        maturity: maturityOf(settings),
       })
       return { kind: 'success', text: built.ids.length === 0 ? renderEmptyIndexText(sessionId) : built.text }
     }
@@ -949,18 +983,29 @@ export async function apply(ctx, rawConfig) {
     }
     if (action === 'gc') {
       const apply = parts[1] === '--apply'
+      // Same visibility rule as the GUI route and every other mutation: a
+      // session may only expire what it can see. Pricing still runs against the
+      // full population so the reported value matches the panel.
+      const spaceId = spaceOf(agent?.session)
+      const liveSessionId = String(agent?.session?.id ?? '')
+      const all = store.listNodes()
+      const visible = all.filter(node => visibleInSpace(node, spaceId, liveSessionId))
       const plan = planExpiry({
-        nodes: store.listNodes(), store, config: settings,
+        nodes: visible, allNodes: all, store, config: settings,
       })
       if (!plan.enabled) {
         return { kind: 'success', text: 'Node expiry is disabled (gcEnabled: false). Nothing was changed.' }
       }
       const lines = [
         `GC ${plan.dryRun ? 'dry run' : 'apply'}: ${plan.planned.length} candidate(s)`,
-        ...plan.planned.map(node => `- ${node.id} (${node.sessionId}, ${node.tier}, value ${node.importance ?? 0})`),
+        ...plan.planned.map(node => `- ${node.id} (${node.sessionId}, ${node.tier}, value ${effectiveImportance(node, all, Date.now(), settings)})`),
       ]
       if (plan.dryRun || !apply) {
-        lines.push('Preview only. Pass --apply with gcDryRun:false to delete.')
+        // Name the specific missing opt-in: telling the user to "pass --apply
+        // with gcDryRun:false" when they already passed --apply is misleading.
+        lines.push(plan.dryRun
+          ? 'Preview only: gcDryRun is true. Set gcDryRun:false and pass --apply to delete.'
+          : 'Preview only: pass --apply to delete.')
         return { kind: 'success', text: lines.join('\n') }
       }
       const result = await applyExpiry({ store, planned: plan.planned })

@@ -197,11 +197,75 @@ await test('withTokenCap picks the smaller of ratio- and token-based thresholds'
   assert.equal(withTokenCap(base, { ...settings, compactThresholdTokens: 0 }, 200000), base)
 })
 
+await test('the token cap can never collapse retention onto the threshold', () => {
+  // Regression: RATIO_MIN floored both the threshold and the retention ceiling,
+  // so a token cap at the 8192 floor on a huge window produced
+  // {thresholdRatio: 0.02, retainRatio: 0.02}. The engine rejects a spec whose
+  // retention is not strictly below the threshold, so every trigger failed.
+  const settings = { compactThresholdRatio: 0.6, compactThresholdTokens: 8192, compactRetainRatio: 0.1 }
+  const base = engineConfigFromSettings(settings)
+  // 8192 / W falls below RATIO_MIN (0.02) once W > 409600, which is exactly the
+  // case that used to collapse both ratios onto 0.02.
+  for (const W of [500000, 1000000, 2000000]) {
+    const capped = withTokenCap(base, settings, W)
+    assert.equal(capped.thresholdRatio, 0.02, `W=${W} threshold pinned to the floor`)
+    assert.ok(capped.retainRatio < capped.thresholdRatio,
+      `W=${W}: retain ${capped.retainRatio} must be strictly below ${capped.thresholdRatio}`)
+  }
+  // Just above the floor the cap still wins, and retention must follow it down.
+  const mid = withTokenCap(base, settings, 200000)
+  assert.equal(mid.thresholdRatio, 0.04096)
+  assert.ok(mid.retainRatio < mid.thresholdRatio)
+  // The same invariant must hold with no cap at all, at both ends of the range.
+  for (const ratio of [0.02, 0.05, 0.6, 0.98]) {
+    const cfg = engineConfigFromSettings({ compactThresholdRatio: ratio, compactRetainRatio: 0.98 })
+    assert.ok(cfg.retainRatio < cfg.thresholdRatio,
+      `threshold ${cfg.thresholdRatio}: retain ${cfg.retainRatio} must be below it`)
+    assert.ok(cfg.retainRatio >= 0.01, 'retention keeps a sane floor')
+  }
+})
+
 await test('previewThresholds honours a smaller absolute token cap', () => {
   const settings = { compactThresholdRatio: 0.6, compactHeadroomTokens: 16384, compactRetainRatio: 0.1, compactThresholdTokens: 50000 }
   // W=200k, cap=50k => ratio 0.25 => min(50k, pressure 176k) = 50k
   const out = previewThresholds({ contextWindow: 200000, reservedOutput: 8000, settings })
   assert.equal(out.thresholdTokens, 50000)
+})
+
+await test('concurrent triggers on one engine each run under their own config', async () => {
+  // `self.config` is one slot. Two concurrent calls used to share the FIRST
+  // caller's config, so the second ran with the wrong thresholds.
+  class Engine {
+    async summarize() { return { summary: 'original', provider: 'model' } }
+    async compactIfNeeded(agent) {
+      const seen = this.config
+      // Yield so a second call can interleave if the patch does not serialize.
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      return { seen, during: this.config, agent }
+    }
+  }
+  const engine = new Engine()
+  engine.config = { base: true }
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    sessionIdFor() { return 's1' },
+    nodesFor() { return [] },
+    allowModelFallback() { return true },
+    async engineConfigFor(agent) { return { owner: agent?.owner } },
+  })
+  const [first, second] = await Promise.all([
+    engine.compactIfNeeded({ owner: 'a' }, undefined, undefined),
+    engine.compactIfNeeded({ owner: 'b' }, undefined, undefined),
+  ])
+  // Each call must observe its OWN owner, both at entry and after the await.
+  assert.equal(first.seen.owner, 'a')
+  assert.equal(first.during.owner, 'a')
+  assert.equal(second.seen.owner, 'b')
+  assert.equal(second.during.owner, 'b')
+  // The original config is restored exactly once at the end.
+  assert.deepEqual(engine.config, { base: true })
+  handle.restore()
 })
 
 await test('patch delegates to the shipped methods when enabled() is false', async () => {
@@ -318,14 +382,12 @@ await test('offline checkpoint always shrinks below a tiny span without the mode
     const text = summary.map(block => block.text ?? '').join('')
     assert.equal(summaryCanShrink(text, region), true, `region length ${region.length}`)
   }
-  // Below the floor the checkpoint is already as small as it can be, so the
-  // guard correctly reports the loss instead of lying about the arithmetic.
+  // Below the floor nothing can shrink, so the helper reports that honestly
+  // instead of returning a summary the host is certain to reject.
   const tiny = 'x'.repeat(MIN_SHRINKABLE_REGION - 300)
-  const tinyText = offlineCheckpoint({ sessionId: 's1', nodes, budget: 3000, region: tiny })
-    .map(block => block.text ?? '').join('')
-  assert.equal(summaryCanShrink(tinyText, tiny), false)
-  // A 120-char span is far below the floor and must also be reported as lost.
-  assert.equal(summaryCanShrink(tinyText, 'x'.repeat(120)), false)
+  assert.equal(offlineCheckpoint({ sessionId: 's1', nodes, budget: 3000, region: tiny }), null)
+  // A 120-char span is far below the floor and must also report null.
+  assert.equal(offlineCheckpoint({ sessionId: 's1', nodes, budget: 3000, region: 'x'.repeat(120) }), null)
   // Regression: a long pointer list used to be returned un-shrunk for spans in
   // the middle band. The offline path must trim ids until the framed checkpoint
   // actually fits rather than aborting the transaction.
@@ -338,9 +400,37 @@ await test('offline checkpoint always shrinks below a tiny span without the mode
       .map(block => block.text ?? '').join('')
     assert.equal(summaryCanShrink(text, region), true, `middle band region length ${length}`)
   }
-  // End to end: the model must never be called even when the node summary loses.
+  // End to end, compactable span: the model must never be called even when the
+  // node summary loses the shrink race.
   class Engine {
     async summarize() { return { summary: 'original', provider: 'model', model: 'm' } }
+  }
+  const engine = new Engine()
+  const modes = []
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    sessionIdFor() { return 's1' },
+    nodesFor() { return nodes },
+    allowModelFallback() { return false },
+    onSummary(_agent, mode) { modes.push(mode) },
+  })
+  const input = { messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(2000) }] }] }
+  const out = await engine.summarize(input, {}, undefined)
+  assert.notEqual(out.summary, 'original')
+  assert.equal(out.provider, '')
+  assert.equal(modes.some(mode => mode.startsWith('nodes')), true)
+  handle.restore()
+})
+
+await test('an unshrinkable offline region calls the model instead of returning a bad summary', async () => {
+  // Approved policy: below MIN_SHRINKABLE_REGION no deterministic checkpoint is
+  // cheaper than the span, so the choice is an un-shrunk summary (rejected by
+  // the host) or the model. Falling back is the only way the turn still
+  // compacts, and it must be announced rather than done silently.
+  const nodes = [{ id: 'n1', title: 'one', body: 'x'.repeat(400), state: 'active' }]
+  class Engine {
+    async summarize() { return { summary: 'from-model', provider: 'model', model: 'm' } }
   }
   const engine = new Engine()
   const modes = []
@@ -354,16 +444,17 @@ await test('offline checkpoint always shrinks below a tiny span without the mode
   })
   const input = { messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(80) }] }] }
   const out = await engine.summarize(input, {}, undefined)
-  assert.notEqual(out.summary, 'original')
-  assert.equal(out.provider, '')
-  assert.equal(modes.some(mode => mode.startsWith('nodes')), true)
+  assert.equal(out.summary, 'from-model', 'the host summarizer must be used as the last resort')
+  assert.equal(modes.includes('nodes-offline-model-fallback'), true, `modes: ${modes.join(',')}`)
   handle.restore()
 })
 
 await test('the offline last resort still sees the region it is sizing against', async () => {
   // Regression: `fullRegion` was declared inside the active-host branch but read
   // by the last-resort fallback after it, so any call that reached that fallback
-  // threw ReferenceError instead of returning a checkpoint.
+  // threw ReferenceError instead of returning a checkpoint. The fallback is now
+  // reached when the node-summary attempt itself throws, so that is what this
+  // drives — the region must still be in scope and still size the checkpoint.
   const nodes = [
     { id: 'n1', title: 'one', body: 'x'.repeat(400), state: 'active' },
     { id: 'n2', title: 'two', body: 'y'.repeat(400), state: 'active' },
@@ -373,20 +464,26 @@ await test('the offline last resort still sees the region it is sizing against',
   }
   const engine = new Engine()
   const modes = []
+  let reads = 0
   const handle = installCompactionPatch({
     compaction: engine,
     enabled() { return true },
     sessionIdFor() { return 's1' },
-    nodesFor() { return nodes },
+    nodesFor() {
+      reads += 1
+      // Fail the first (inside-the-try) read so the fallback is exercised.
+      if (reads === 1) throw new Error('store unavailable')
+      return nodes
+    },
     allowModelFallback() { return false },
     onSummary(_agent, mode) { modes.push(mode) },
   })
-  // Too small for any checkpoint to win, so the call must reach the fallback.
-  const input = { messages: [{ role: 'user', content: [{ type: 'text', text: 'tiny' }] }] }
+  const input = { messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(2000) }] }] }
   const out = await engine.summarize(input, {}, undefined)
-  assert.equal(out.provider, '')
-  assert.notEqual(out.summary, 'original')
-  assert.equal(modes.includes('nodes-offline-last-resort'), true)
+  assert.equal(out.provider, '', 'the last resort must stay deterministic')
+  assert.notEqual(out.summary, 'original', 'the checkpoint must replace the model summary')
+  assert.equal(modes.some(mode => mode.startsWith('node summary failed')), true, `modes: ${modes.join(',')}`)
+  assert.equal(modes.includes('nodes-offline-last-resort'), true, `modes: ${modes.join(',')}`)
   handle.restore()
 })
 

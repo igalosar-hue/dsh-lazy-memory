@@ -7,12 +7,12 @@
 import assert from 'node:assert/strict'
 import {
   bucketOf, bucketFromLegacy, clampUnit, mechanicalFloor, effectiveImportance, desireToHops,
-  normalizeNode, tokenizeTags, deriveMetadata, addLink, linkTargets, formatNodeId,
+  normalizeNode, tokenizeTags, deriveMetadata, addLink, linkTargets, formatNodeId, planRelatedLinks,
 } from '../lib/nodes.js'
 import {
   buildIndex, buildIndexMessage, buildReminderMessage, indexLine, rankNodes, renderRecall, searchNodes,
-  decideTrace, chooseMode, decayDesire, renderEmptyIndexText, shouldBumpInjection,
-  injectionFingerprint, indexDecision, externalCapFor,
+  decideTrace, rankFrontier, termCount, chooseMode, decayDesire, renderEmptyIndexText, shouldBumpInjection,
+  injectionFingerprint, indexDecision, externalCapFor, maturityOf,
 } from '../lib/tiered.js'
 import {
   rootsOf, reachableFromRoots, analyze, renderMaintenanceReport,
@@ -121,6 +121,22 @@ await test('addLink is idempotent and formatNodeId pads', () => {
   assert.equal(formatNodeId('n', 7), 'n00007')
 })
 
+await test('planRelatedLinks branches on shared tags and respects the cap', () => {
+  const fresh = { id: 'n00099', tags: ['deploy', 'sqlite'], createdAt: 9000, links: { prev: 'n00001' } }
+  const candidates = [
+    { id: 'n00001', tags: ['deploy', 'sqlite'], createdAt: 1000 }, // linked via prev: skip
+    { id: 'n00002', tags: ['deploy'], createdAt: 8000 },
+    { id: 'n00003', tags: ['sqlite'], createdAt: 7000 },
+    { id: 'n00004', tags: ['cooking'], createdAt: 6000 }, // no overlap
+    { id: 'n00005', tags: ['deploy', 'sqlite'], createdAt: 2000 },
+  ]
+  const links = planRelatedLinks({ node: fresh, candidates })
+  // Two shared tags outrank one; n00001 is excluded because prev already points there.
+  assert.deepEqual(links, ['n00005', 'n00002', 'n00003'])
+  assert.equal(planRelatedLinks({ node: fresh, candidates, max: 1 }).length, 1)
+  assert.deepEqual(planRelatedLinks({ node: { ...fresh, tags: [] }, candidates }), [])
+})
+
 await test('index ranks by importance bucket then pinned then permanent', () => {
   const nodes = [
     node('n00001', { createdAt: 5000, importance: 1 }),
@@ -184,6 +200,27 @@ await test('externalCapFor favours workspace memory on cold start and drops it w
   }
 })
 
+await test('externalCapFor keeps the cap monotone under hostile configuration', () => {
+  // A cold cap configured below the normal cap used to invert the curve: the cap
+  // grew from cold to steady to mature as own nodes increased.
+  const hostile = {
+    maxNodes: 40, externalMaxNodes: 8, externalMaxRatio: 0.15,
+    coldMaxNodes: 2, coldRatio: 1, coldOwnMax: 3, matureOwnMin: 12,
+  }
+  let previous = Infinity
+  for (let own = 0; own <= 20; own += 1) {
+    const cap = externalCapFor({ ...hostile, ownCount: own }).cap
+    assert.ok(cap <= previous, `cap grew at own=${own}: ${previous} -> ${cap}`)
+    previous = cap
+  }
+  // The cold regime is floored at the normal cap, never below it.
+  assert.equal(externalCapFor({ ...hostile, ownCount: 0 }).cap, 6)
+  // A mature cap larger than the index budget is clamped to it: the index cannot
+  // hold more than maxNodes lines, so promising more would be a lie.
+  assert.equal(externalCapFor({ maxNodes: 10, matureMaxNodes: 50, ownCount: 20 }).cap, 10)
+  assert.equal(externalCapFor({ maxNodes: 10, matureMaxNodes: 4, ownCount: 20 }).cap, 4)
+})
+
 await test('buildIndex uses the maturity curve when supplied', () => {
   const own = Array.from({ length: 1 }, (_, i) => node(`o${i}`, { sessionId: 'self', importance: 1, createdAt: 1000 + i }))
   const other = Array.from({ length: 15 }, (_, i) => node(`x${i}`, { sessionId: 'other', importance: 2, createdAt: 2000 + i }))
@@ -196,6 +233,43 @@ await test('buildIndex uses the maturity curve when supplied', () => {
   const mature = buildIndex({ sessionId: 'self', nodes: [...own, ...manyOwn, ...other], maxTokens: 6000, maxNodes: 40, externalMaxNodes: 4, externalMaxRatio: 0.15, maturity })
   assert.equal(mature.regime, 'mature')
   assert.equal(mature.ids.filter(id => id.startsWith('x')).length, 0)
+})
+
+await test('maturityOf keeps every index surface on the same curve', () => {
+  // Regression: memory_index called buildIndex without `maturity`, so cold
+  // sessions (external cap 20) and mature sessions (cap 0) got a different node
+  // set from the tool than from the injected index, the CLI and the GUI.
+  const settings = {
+    indexColdOwnMax: 3,
+    indexMatureOwnMin: 12,
+    indexColdMaxNodes: 20,
+    indexColdMaxRatio: 1,
+    indexMatureMaxNodes: 0,
+  }
+  assert.deepEqual(maturityOf(settings), {
+    coldOwnMax: 3, matureOwnMin: 12, coldMaxNodes: 20, coldRatio: 1, matureMaxNodes: 0,
+  })
+  // Undefined fields are dropped, not passed through, so externalCapFor's own
+  // defaults stay authoritative instead of being overridden with undefined.
+  assert.deepEqual(maturityOf({ indexColdOwnMax: 5 }), { coldOwnMax: 5 })
+  // A settings object with none of the five fields yields {} — buildIndex then
+  // keeps its legacy fixed cap rather than inventing a curve.
+  assert.deepEqual(maturityOf({}), {})
+  assert.deepEqual(maturityOf(), {})
+  // End to end: the derived curve must actually change the external selection.
+  const own = [node('o00001', { sessionId: 'self', importance: 1, createdAt: 1000 })]
+  const other = Array.from({ length: 15 }, (_, i) => node(`x${i}`, { sessionId: 'other', importance: 2, createdAt: 2000 + i }))
+  const cold = buildIndex({
+    sessionId: 'self', nodes: [...own, ...other], maxTokens: 6000, maxNodes: 40,
+    externalMaxNodes: 4, externalMaxRatio: 0.15, maturity: maturityOf(settings),
+  })
+  const legacy = buildIndex({
+    sessionId: 'self', nodes: [...own, ...other], maxTokens: 6000, maxNodes: 40,
+    externalMaxNodes: 4, externalMaxRatio: 0.15,
+  })
+  assert.equal(cold.regime, 'cold')
+  assert.ok(cold.ids.filter(id => id.startsWith('x')).length > legacy.ids.filter(id => id.startsWith('x')).length,
+    'the maturity curve must admit more external nodes than the fixed cap')
 })
 
 await test('permanent and no-session nodes are global in every session view', () => {
@@ -212,6 +286,12 @@ await test('index truncates with a more-nodes hint', () => {
   const built = buildIndex({ sessionId: 's', nodes, maxTokens: 300, maxNodes: 5 })
   assert.ok(built.ids.length <= 5)
   assert.match(built.text, /more nodes/)
+  // Traversal is the preferred discovery path; search is named only as fallback.
+  assert.match(built.text, /memory_trace/)
+  assert.ok(
+    built.text.indexOf('memory_trace') < built.text.indexOf('memory_search'),
+    'the footer must name trace before search',
+  )
 })
 
 await test('contentHash ignores line order but tracks real content changes', () => {
@@ -270,6 +350,55 @@ await test('decideTrace uses the desire hop table and bucket give-up', () => {
   // hard hop cap: desire 1 → 2 hops
   assert.match(decideTrace({ desire: 1, nodeImportance: 3, predictedValue: 3, steps: 2, settings }).reason, /hop budget 2/)
   assert.match(decideTrace({ desire: 0, nodeImportance: 3, predictedValue: 3, steps: 1, settings }).reason, /hop budget 1/)
+})
+
+await test('decideTrace stops on sufficiency before any give-up rule', () => {
+  const settings = { trivialFloor: 1, trivialGiveupHops: 5 }
+  const gold = { id: 'n1', title: 'sqlite wal checkpoint', abstract: 'checkpoint the wal', tags: ['sqlite', 'wal'] }
+  // A relevant node at hop 0 ends the walk. Before this rule the walk ran on to
+  // its hop ceiling even when the very first node was the answer.
+  const early = decideTrace({ node: gold, query: 'sqlite wal', desire: 3, nodeImportance: 0, predictedValue: 0, steps: 0, settings })
+  assert.equal(early.stop, true)
+  assert.equal(early.found, true)
+  // Sufficiency outranks the hop ceiling: it is checked first, so a match at the
+  // last permitted hop still reports found rather than "gave up".
+  const late = decideTrace({ node: gold, query: 'sqlite wal', desire: 1, nodeImportance: 0, predictedValue: 0, steps: 5, settings })
+  assert.equal(late.found, true)
+  // An irrelevant node at hop 0 does not stop; the walk must continue.
+  const dud = { id: 'n2', title: 'unrelated note', abstract: 'nothing here', tags: [] }
+  assert.equal(decideTrace({ node: dud, query: 'sqlite wal', desire: 3, nodeImportance: 3, predictedValue: 3, steps: 0, settings }).stop, false)
+  // A one-term query needs one hit, not two.
+  assert.equal(decideTrace({ node: { id: 'n3', title: 'sqlite', abstract: '', tags: [] }, query: 'sqlite', desire: 3, nodeImportance: 0, predictedValue: 0, steps: 0, settings }).found, true)
+  // No query means no sufficiency stop; only the bounds apply.
+  assert.equal(decideTrace({ node: gold, query: '', desire: 3, nodeImportance: 3, predictedValue: 3, steps: 0, settings }).stop, false)
+})
+
+await test('rankFrontier prefers query overlap over importance and skips visited', () => {
+  const nodes = [
+    { id: 'a', title: 'sqlite wal', abstract: '', tags: [], links: { next: 'b', prev: 'c', related: ['d'] }, importance: 0 },
+    { id: 'b', title: 'unrelated', abstract: 'nothing', tags: [], links: {}, importance: 3 },
+    { id: 'c', title: 'sqlite wal checkpoint', abstract: '', tags: [], links: {}, importance: 3 },
+    { id: 'd', title: 'sqlite', abstract: '', tags: [], links: {}, importance: 1 },
+  ]
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  const settings = { decayHalfLifeDays: 30 }
+  const ranked = rankFrontier({ node: nodes[0], byId, visited: new Set(), query: 'sqlite wal', nodes, settings })
+  // Every relation is followed, not just `next`.
+  assert.deepEqual(ranked.map(c => c.id).sort(), ['b', 'c', 'd'])
+  // The high-importance but irrelevant `b` must not win on importance alone.
+  assert.notEqual(ranked[0].id, 'b')
+  assert.ok(ranked[0].overlap >= ranked[ranked.length - 1].overlap)
+  // Visited nodes are never candidates.
+  const again = rankFrontier({ node: nodes[0], byId, visited: new Set(['c', 'd']), query: 'sqlite wal', nodes, settings })
+  assert.deepEqual(again.map(c => c.id), ['b'])
+})
+
+await test('termCount counts distinct terms of length >= 2', () => {
+  assert.equal(termCount(''), 0)
+  assert.equal(termCount('a'), 0)
+  assert.equal(termCount('sqlite wal'), 2)
+  assert.equal(termCount('sqlite sqlite WAL'), 2)
+  assert.equal(termCount('sqlite-wal checkpoint'), 3)
 })
 
 await test('chooseMode selects full only when both buckets are 3', () => {
@@ -597,6 +726,123 @@ await test('injection fingerprint ignores reminder step number but tracks remind
   assert.notEqual(base, injectionFingerprint({ indexHash: 'idx-xyz', reminderIds: ['n00001', 'n00002'] }))
   assert.notEqual(base, injectionFingerprint({ indexHash: 'idx-abc', reminderIds: ['n00003'] }))
   assert.notEqual(base, injectionFingerprint({ indexHash: 'idx-abc' }))
+})
+
+await test('memory_trace cannot walk into another session\'s chain', async () => {
+  // Regression: chain mode resolved startId and every nextId with a raw
+  // store.getNode, so any session that knew an id could read that node's body
+  // and bump its access/miss counters. Every hop must go through visibleNode.
+  const { createTieredTools } = await import('../lib/tiered-tools.js')
+  const mkNode = (id, sessionId, overrides = {}) => normalizeNode({
+    id, kind: 'fact', scope: 'session', sessionId, body: `secret ${id}`,
+    title: id, abstract: id, tags: [], tier: 'short',
+    createdAt: 1, lastAccessedAt: 1, importance: 1, ...overrides,
+  }, id)
+  const foreign = mkNode('n00001', 's-other', { links: { next: 'n00002' } })
+  const foreignTail = mkNode('n00002', 's-other')
+  const map = new Map([[foreign.id, foreign], [foreignTail.id, foreignTail]])
+  const touches = []
+  const misses = []
+  const store = {
+    getNode: id => map.get(id),
+    listNodes: () => [...map.values()],
+    nodesForSession: (sessionId, spaceId) => [...map.values()]
+      .filter(n => n.scope === 'permanent' || (n.sessionId ?? '') === sessionId),
+    touchNode: async (id) => { touches.push(id); return map.get(id) },
+    bumpMiss: async (ids) => { misses.push(...ids) },
+    recordTraceFailure: async () => {},
+  }
+  const tools = createTieredTools({
+    resolveStore: async () => store,
+    config: () => ({ ...DEFAULTS, tieringEnabled: true }),
+    spaceIdOf: () => 'ws:proj',
+    sessionSeenOf: () => ({}),
+  })
+  const trace = tools.find(t => t.name === 'memory_trace')
+  const exec = { agent: { session: { id: 's-me' } } }
+  const result = await trace.execute({ desire: 3, startId: 'n00001', mode: 'chain' }, exec)
+  assert.doesNotMatch(result.text, /secret/, 'must not render another session\'s body')
+  assert.deepEqual(touches, [], 'must not touch another session\'s nodes')
+  assert.deepEqual(misses, [], 'must not charge misses against foreign ids')
+})
+
+await test('memory_trace stops at a matching node and settles the real hop count', async () => {
+  const { createTieredTools } = await import('../lib/tiered-tools.js')
+  const mkNode = (id, overrides = {}) => normalizeNode({
+    id, kind: 'fact', scope: 'session', sessionId: 's-me', body: `body ${id}`,
+    title: id, abstract: id, tags: [], tier: 'short',
+    createdAt: 1, lastAccessedAt: 1, importance: 1, ...overrides,
+  }, id)
+  // A short chain: the second node is the answer, so the walk must stop at hop 1
+  // instead of running to the desire-3 ceiling of 8.
+  const head = mkNode('n00001', { title: 'deploy notes', links: { next: 'n00002' } })
+  const answer = mkNode('n00002', { title: 'sqlite wal checkpoint', abstract: 'how we checkpoint the wal', tags: ['sqlite', 'wal'] })
+  const tail = mkNode('n00003', { title: 'unrelated tail' })
+  const map = new Map([[head.id, head], [answer.id, answer], [tail.id, tail]])
+  answer.links = { next: 'n00003' }
+  const misses = []
+  const settlements = []
+  const store = {
+    getNode: id => map.get(id),
+    listNodes: () => [...map.values()],
+    nodesForSession: () => [...map.values()],
+    touchNode: async id => map.get(id),
+    bumpMiss: async (ids) => { misses.push(...ids) },
+    recordTraceFailure: async () => {},
+  }
+  const tools = createTieredTools({
+    resolveStore: async () => store,
+    config: () => ({ ...DEFAULTS, tieringEnabled: true }),
+    spaceIdOf: () => 'ws:proj',
+    sessionSeenOf: () => ({}),
+    settleTraceOf: (_session, visited) => settlements.push(visited),
+  })
+  const trace = tools.find(t => t.name === 'memory_trace')
+  const exec = { agent: { session: { id: 's-me' } } }
+  const result = await trace.execute({ desire: 3, startId: 'n00001', query: 'sqlite wal', mode: 'chain' }, exec)
+  assert.match(result.text, /found n00002 after 1 hops/)
+  // The settlement reports real hops (2 visited: start + answer), not the ceiling.
+  assert.deepEqual(settlements, [2])
+  assert.deepEqual(misses, [], 'a successful walk charges no miss')
+})
+
+await test('memory_trace returns a resumable shortlist when the walk dead-ends', async () => {
+  const { createTieredTools } = await import('../lib/tiered-tools.js')
+  const mkNode = (id, overrides = {}) => normalizeNode({
+    id, kind: 'fact', scope: 'session', sessionId: 's-me', body: `body ${id}`,
+    title: id, abstract: id, tags: [], tier: 'short',
+    createdAt: 1, lastAccessedAt: 1, importance: 1, ...overrides,
+  }, id)
+  // Two branches off the head, neither matching; both are reported so the model
+  // can resume from a concrete id rather than re-searching.
+  const head = mkNode('n00001', { title: 'root', links: { next: 'n00002', related: ['n00003'] } })
+  const left = mkNode('n00002', { title: 'alpha' })
+  const right = mkNode('n00003', { title: 'beta', importance: 3 })
+  const map = new Map([[head.id, head], [left.id, left], [right.id, right]])
+  const misses = []
+  const store = {
+    getNode: id => map.get(id),
+    listNodes: () => [...map.values()],
+    nodesForSession: () => [...map.values()],
+    touchNode: async id => map.get(id),
+    bumpMiss: async (ids) => { misses.push(...ids) },
+    recordTraceFailure: async () => {},
+  }
+  const tools = createTieredTools({
+    resolveStore: async () => store,
+    config: () => ({ ...DEFAULTS, tieringEnabled: true }),
+    spaceIdOf: () => 'ws:proj',
+    sessionSeenOf: () => ({}),
+  })
+  const trace = tools.find(t => t.name === 'memory_trace')
+  const exec = { agent: { session: { id: 's-me' } } }
+  const result = await trace.execute({ desire: 3, startId: 'n00001', query: 'zzzznomatch', mode: 'chain' }, exec)
+  // The walk leaves the head for the higher-importance branch, then dead-ends;
+  // the branch it did not take is what gets handed back.
+  assert.match(result.text, /Best unvisited branches: n0000[23]/)
+  assert.match(result.text, /Resume with memory_trace/)
+  // Only the start node is charged a miss; pass-through nodes are spared.
+  assert.deepEqual(misses, ['n00001'])
 })
 
 console.log(`\n${passed} tiered checks passed`)

@@ -6,11 +6,12 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SqliteStore, sqliteModule, ARCHIVED_BODY_MARKER } from '../lib/sqlite-store.js'
 import { Store } from '../lib/store.js'
+import { addLink, linkTargets, planRelatedLinks } from '../lib/nodes.js'
 import { retainedSnapshotCount } from '../lib/tools.js'
 
 let passed = 0
@@ -108,6 +109,38 @@ if (sqlite === undefined) {
     cleanup(dir)
   })
 
+  await test('planned related edges persist and round-trip through the store', async () => {
+    // The write path uses putNode to persist reciprocal `related` links. If that
+    // round-trip silently dropped links, rankFrontier would still see a linked
+    // list even though planRelatedLinks produced branches.
+    const { store, dir } = await freshStore()
+    const first = await store.addNode({ ...seedNode('n00001', 'deploy sqlite'), tags: ['deploy', 'sqlite'] })
+    const second = await store.addNode({ ...seedNode('n00002', 'deploy notes'), tags: ['deploy'] })
+    const related = planRelatedLinks({
+      node: second,
+      candidates: store.listNodes().filter(candidate => candidate.id !== second.id),
+    })
+    assert.deepEqual(related, ['n00001'])
+    for (const id of related) {
+      const other = store.getNode(id)
+      addLink(second, 'related', id)
+      addLink(other, 'related', second.id)
+      await store.putNode(other)
+    }
+    await store.putNode(second)
+    await store.close()
+
+    const reopened = await SqliteStore.openFile({
+      file: path.join(dir, 'lazy_memory.sqlite'),
+      archiveFile: path.join(dir, 'lazy_memory_archive.sqlite'),
+      label: 'edges reopened',
+    }, warn)
+    assert.deepEqual(linkTargets(reopened.getNode('n00002')).sort(), ['n00001'])
+    assert.deepEqual(linkTargets(reopened.getNode('n00001')).sort(), ['n00002'])
+    await reopened.close()
+    cleanup(dir)
+  })
+
   await test('findNodeByWindow matches the JSON store contract', async () => {
     // Regression: this method existed only on the JSON Store. With
     // For the home store the hub hands back a SqliteStore, so the mid-turn and
@@ -140,6 +173,34 @@ if (sqlite === undefined) {
     assert.deepEqual(missing, [], `SqliteStore is missing: ${missing.join(', ')}`)
   })
 
+  await test('nodesForSession matches the JSON store for shared and legacy spaces', async () => {
+    // SqliteStore carried its own copy of the visibility filter. The JSON copy
+    // is exercised by most tests, so a drift here stays green in every other
+    // file while being the only implementation that runs in production.
+    const { store, dir } = await freshStore()
+    const put = (id, fields) => store.addNode({ ...seedNode(id, `body ${id}`), ...fields })
+    await put('n00001', { sessionId: 'a', spaceId: 'ws:proj' })
+    await put('n00002', { sessionId: 'b', spaceId: 'ws:proj' })
+    await put('n00003', { sessionId: 'b', spaceId: 'ws:other' })
+    await put('n00004', { sessionId: 'a', spaceId: 'session:a', scope: 'session' })
+    await put('n00005', { sessionId: 'a', scope: 'permanent' })
+
+    const ids = (sessionId, spaceId) => store.nodesForSession(sessionId, spaceId).map(node => node.id).sort()
+    // Same folder: both sessions see each other's nodes, plus the permanent one.
+    assert.deepEqual(ids('a', 'ws:proj'), ['n00001', 'n00002', 'n00004', 'n00005'])
+    assert.deepEqual(ids('b', 'ws:proj'), ['n00001', 'n00002', 'n00005'])
+    // Another folder sees only what is global to it.
+    assert.deepEqual(ids('a', 'ws:other'), ['n00003', 'n00004', 'n00005'])
+    // The legacy session space stays visible to its owner and nobody else.
+    assert.ok(ids('a', 'ws:proj').includes('n00004'))
+    assert.ok(!ids('b', 'ws:proj').includes('n00004'))
+    // No space supplied keeps the legacy session-equality contract: every node
+    // tagged with that session id is returned, whatever its stored space.
+    assert.deepEqual(ids('a', undefined), ['n00001', 'n00004', 'n00005'])
+    await store.close()
+    cleanup(dir)
+  })
+
   await test('bumpInject does not touch the LRU key or activation counters', async () => {    // Injection is a display event. If it rewrote lastAccessedAt/accessCount,
     // the LRU sort key would change and a stable index would re-hash and
     // re-inject itself in a loop on every step.
@@ -170,6 +231,35 @@ if (sqlite === undefined) {
     await store.setNodeTier('n00003', 'short')
     assert.equal(store.getNode('n00003')?.body, 'the real long body')
     await store.close()
+    cleanup(dir)
+  })
+
+  await test('restoring a node whose archive file is missing refuses instead of restoring a marker', async () => {
+    const { store, dir } = await freshStore()
+    await store.addNode(seedNode('n00006', 'body that will be lost'))
+    await store.setNodeTier('n00006', 'archived')
+    assert.equal(store.getNode('n00006')?.body, ARCHIVED_BODY_MARKER)
+    // Lose the archive file the way a real disk would: remove it, then reopen the
+    // store so nothing is cached in memory.
+    await store.close()
+    for (const name of readdirSync(dir)) {
+      if (name.includes('archive')) rmSync(path.join(dir, name), { force: true })
+    }
+    const reopened = await SqliteStore.openFile({
+      file: path.join(dir, 'lazy_memory.sqlite'),
+      archiveFile: path.join(dir, 'lazy_memory_archive.sqlite'),
+      label: 'test sqlite',
+    }, warn)
+    // The node must not be promoted with the placeholder as its body: it stays
+    // archived so it is still recoverable if the file reappears.
+    await assert.rejects(
+      async () => reopened.setNodeTier('n00006', 'short'),
+      /archive file is missing|unavailable/i,
+      'a missing archived body must not be silently replaced by the marker',
+    )
+    assert.equal(reopened.getNode('n00006')?.tier, 'archived', 'the node stays archived')
+    assert.equal(reopened.getNode('n00006')?.body, ARCHIVED_BODY_MARKER)
+    await reopened.close()
     cleanup(dir)
   })
 

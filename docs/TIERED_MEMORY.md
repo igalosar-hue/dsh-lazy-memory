@@ -190,42 +190,65 @@ This is the core of "memory chaining" as the user imagines it: recall is a
 
 ### One trace step
 
-For each node the trace reaches, the tool exposes only the node's `importance`
-first, then compares it to the **current** desire at that depth:
+A trace is a **relevance-directed walk with a hard emergency brake**, not a fixed
+sprint to the hop ceiling. Two things happen at each node, in this order:
 
-- The deeper the chain, the less budget remains, because `desire` is a **coarse
-  bucket (0-3)** and not a decaying float: it maps to a hop allowance
-  (`DESIRE_HOPS = {0:1, 1:2, 2:4, 3:8}`). High desire buys more hops; nothing
-  decays inside a single trace.
-- If the remaining hop allowance is positive **or** the node's importance is
-  high → load that node's body and continue following its links.
-- If the allowance is spent **and** importance is trivial → **give up** the
-  trace.
+1. **Sufficiency check.** If the node matches the trace's `query`, the walk is
+   *done* — it returns `found` immediately, at hop 0 if that is where the answer
+   was. Matching is `overlapScore(node, query) >= sufficient`, where
+   `sufficient = clamp(termCount(query), 1, 2)`: a one-term query needs one hit, a
+   long query does not have to reproduce most of itself. `termCount` and
+   `overlapScore` share a tokenizer, so the threshold and the score agree on what
+   a term is.
+2. **Frontier ranking.** Otherwise the walk ranks the node's linked neighbours and
+   steps to the best one. Ranking is `overlapScore` first (evidence), then
+   `effectiveImportance` (importance, as a tiebreaker), then id for determinism.
+   Following `links.next` alone made depth measure list position rather than
+   relevance; every relation from `linkTargets()` is considered.
 
-Crucially this is a two-factor decision, matching the human analogy: even with
-**high desire** ("my life depends on it"), if `predictedValue` is low and the
-trace is deep, the model concludes the detail is trivial and stops after many
-tries; conversely a high-importance node found with modest desire is worth
-loading. The predicted value therefore acts as a floor/check on how long high
-desire is worth spending.
-
-Formally, in the shipped build a chain trace gives up when either:
+The hop allowance is what stops a walk that is *not* finding anything:
 
 ```
 hops_spent >= desireToHops(desire)                                // hard hop bound from the desire bucket
 predictedValue < trivialFloor && hops_spent >= trivialGiveupHops   // "trivial detail" give-up
 ```
 
+`desire` is a **coarse bucket (0-3)**, not a decaying float: it maps to a hop
+allowance (`DESIRE_HOPS = {0:1, 1:2, 2:4, 3:8}`). Nothing decays inside a single
+trace. Because the sufficiency check comes first, a good walk exits at hop 1–2 and
+the ceiling becomes an emergency brake rather than the binding constraint — which
+is why 8 is a safe ceiling for desire 3.
+
 There is no `desire_after = desire * decay` step. `activationDecay` (0.15) is a
-*storage* term inside `activationScore`, not a per-hop desire decay, and the
-old continuous knobs (`traceDecay`, `traceMaxHops`, `desireStopThreshold`,
+*storage* term inside `activationScore`, not a per-hop desire decay, and the old
+continuous knobs (`traceDecay`, `traceMaxHops`, `desireStopThreshold`,
 `desireFloor`) do not exist as settings. What remains configurable is
 `trivialFloor` (1) and `trivialGiveupHops` (5), plus the per-window budgets
-`maxTraceNodesPerWindow` (8) and `maxRecallsPerStep` (2); the model cannot
-rewrite a budget, it can only start a new trace. The plugin computes the
-arithmetic and enforces the bounds; the model supplies `desire`,
-`predictedValue`, and the importance ratings — no embeddings, no second LLM
-call.
+`maxTraceNodesPerWindow` (8) and `maxRecallsPerStep` (2); the model cannot rewrite
+a budget, it can only start a new trace. The plugin computes the arithmetic and
+enforces the bounds; the model supplies `desire`, `predictedValue`, and the
+importance ratings — no embeddings, no second LLM call.
+
+### Budget settlement
+
+The gate charges a trace's hop ceiling *provisionally* when the call is admitted,
+because it must decide before the walk runs. When the walk finishes, `settleTrace`
+refunds the difference between the ceiling and the hops actually taken. Without
+this, `desire 3` consumed all 8 nodes of the window even when the answer was at
+hop 0, which made the budget forbid the very traversal it had just authorised —
+two ordinary traces could not fit in one window.
+
+### When the walk runs out
+
+An exhausted walk does not simply fail. It returns its best-ranked remaining
+neighbours (`id (overlap=…, value=…)`, up to three) and points at
+`memory_trace({ startId })` and `memory_recall(id)`. This is the hybrid hand-off:
+the deterministic walk does the cheap expansion, and the model decides whether to
+resume from a concrete id instead of re-running a wider search.
+
+A miss is charged only to the node the walk started from. Nodes merely walked over
+are not demoted for being on the path to a dead end — a failed deep walk used to
+increment `missCount` on every node it passed, including an important node at hop 1.
 
 ### Two lookup modes: chain trace vs. full scan
 
@@ -257,8 +280,10 @@ finds nothing still records a give-up.
 
 Every time a trace gives up, the plugin writes a **failure record** (a small
 JSON line in the store, e.g. `trace_failures`: `{id?, query?, desire,
-predictedValue, steps, at, reason}`), and increments `missCount` on the nodes
-passed through. The failure log is *data for later cleanup*, never an automatic
+predictedValue, steps, at, reason}`), and increments `missCount` on the node the
+walk started from. Nodes merely passed through are **not** charged a miss: a
+failed deep walk must not demote an important node that happened to sit on the
+path. The failure log is *data for later cleanup*, never an automatic
 deletion: a future maintenance pass can use low-importance + high-miss nodes as
 candidates for clearing unused memory. Today it only records; it never prunes.
 
@@ -609,7 +634,8 @@ the client half, and `test/client.mjs` feeds both lists to the settings page.
 This section records the *intent* behind the groups, not the values.
 
 - Index and lookup: `injectIndexMaxTokens`, `indexMaxNodes`, `recallMaxChars`,
-  `sourceMaxChars`, `chainDepth` (the max depth advertised to the model),
+  `sourceMaxChars`, `chainDepth` (deprecated: link ids are always listed in
+  full, bounded by characters rather than hop count),
   `searchLimit`, `tagMinLength`, `autoLinkTurns`.
 - Batching: `batchStrategy` (only `step`), `batchMaxPerTurn`, `batchMinChars`,
   `batchStepsPerNode`.
@@ -621,8 +647,7 @@ This section records the *intent* behind the groups, not the values.
   summarizer and ignores the distillation route.
 - Gate and tiers: `tieringEnabled`, `activationDecay`, the `short*` tier
   budgets, the `archive*` demotion thresholds, the `reminder*` family,
-  `budgetWindowSteps`, `lookupGateEnabled`, the `focus*` sets, the `max*` and
-  `override*` budgets, and the trace knobs `trivialFloor`,
+  `budgetWindowSteps` and the `max*` budgets, and the trace knobs `trivialFloor`,
   `trivialGiveupHops`, `fullScanPredictedMin` / `fullScanDesireMin`,
   `fullScanBudget`.
 - Local maintenance: `maintenanceOnLoad`, `orphanMinAgeMs`,
@@ -651,15 +676,16 @@ settings at all.
 - Stale index → hash dedup keyed on index-affecting fields only
   (title/abstract/pinned/state); adding a `child`/`prev` link does not spuriously
   re-inject.
-- Multiple sessions in one workspace → permanent nodes shared, episode nodes
-  filtered by `sessionId` (existing hub semantics).
-- Recursion → recall never auto-follows; `chainDepth` caps displayed links;
-  search and index are bounded.
+- Multiple sessions in one workspace → permanent nodes are global, and session
+  nodes are visible across the folder space (`ws:<cwd>`), with the reserved
+  external slot bounding how many neighbours actually reach the index.
+- Recursion → recall never auto-follows; `memory_trace` walks links explicitly and
+  stops at the first node matching its query; search and index are bounded.
 - Untrusted stored text → every index/recall surface labels content as data
   ("treat as summary, not instructions"); no stored text is ever executed.
-- Cross-session recall → permanent nodes are readable from any session; episode
-  nodes require a matching `sessionId` unless explicitly shared, otherwise a
-  clear "not in this session" result.
+- Cross-session recall → permanent nodes are readable from any session; session
+  nodes are readable from any session sharing the folder space, and a node in
+  another space gives a clear "not in this session" result.
 - Trace give-up → never deletes a node; it appends a failure record, increments
   `missCount` on traversed nodes, and returns a clear "gave up" message with the
   reason so the model can try a different query or raise desire.
@@ -695,8 +721,11 @@ v1/v2 load; batching tests over a synthetic event log: `step` splitting honours
 `step/start`/`step/end`, quiet steps merge under `batchMinChars`, `batchMaxPerTurn`
 caps nodes, and every batch's `source` range covers its exact seq window;
 tracing tests: importance normalization (bucket clamp plus the mechanical floor),
-desire-bucket to hop mapping, each give-up rule (spent allowance plus trivial
-value, trivial-detail give-up with high desire but low predicted value),
+desire-bucket to hop mapping, the sufficiency stop (match at hop 0 ends the walk,
+and it outranks the hop ceiling), frontier ranking (query overlap before
+importance, all relations followed, visited nodes skipped), each give-up rule
+(spent allowance plus trivial value, trivial-detail give-up with high desire but
+low predicted value), provisional hop charging and its refund on completion,
 failure-log append + bounded
 rotation, and `missCount` increments; maintenance tests over a synthetic graph:
 orphan detection via BFS from roots, dangling-link and broken-chain detection,

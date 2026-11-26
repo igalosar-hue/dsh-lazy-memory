@@ -50,8 +50,10 @@ function build(overrides = {}) {
     blocks: [{ id: 'b1', sessionId: 's1', turn: 2, text: 'distilled block', createdAt: NOW - 1000 }],
     config: { distillMode: 'rules', indexMaxNodes: 40, injectIndexMaxTokens: 600 },
     gateState: {
-      focus: new Set(['n00001']),
-      guard: { step: 4, windowSteps: 8, windows: { recalls: [{ step: 4, value: 1 }] } },
+      guard: {
+        step: 4, windowSteps: 8,
+        windows: { recalls: [{ step: 4, value: 1 }], traceNodes: [{ step: 4, value: 3 }] },
+      },
     },
     now: NOW,
     ...overrides,
@@ -79,7 +81,7 @@ test('index line, budgets and settings are reported', () => {
   assert.equal(state.settings.distillMode, 'rules')
   assert.equal(state.index.lines > 0, true)
   assert.match(state.index.text, /Tiered memory index/)
-  assert.equal(state.budgets.focusIds, 1)
+  assert.equal(state.budgets.traceNodesThisWindow, 3)
   assert.equal(state.budgets.recallsThisWindow, 1)
   assert.equal(state.budgets.step, 4)
 })
@@ -132,7 +134,7 @@ test('empty input produces a stable empty dashboard', () => {
   assert.deepEqual(state.tiers, { short: 0, long: 0, archived: 0 })
   assert.equal(state.nodes.length, 0)
   assert.equal(state.index.lines, 0)
-  assert.equal(state.budgets.focusIds, 0)
+  assert.equal(state.budgets.traceNodesThisWindow, 0)
 })
 
 test('node rows carry scope origin and external index markers', () => {
@@ -187,6 +189,8 @@ test('the routes are registered on exact paths and dispose cleanly', () => {
 function mockRes() {
   return {
     status: null, headers: null, body: null,
+    get headersSent() { return this.status !== null },
+    get writableEnded() { return this.body !== null },
     writeHead(status, headers) { this.status = status; this.headers = headers },
     end(body) { this.body = body },
   }
@@ -257,7 +261,10 @@ atest('handler honors auth, method guard and unknown sessions', async () => {
   const denied = mockRes()
   setAuthorized(false)
   await route.handler({ method: 'GET', url: '/lazymemory/state?sessionId=s1' }, denied)
-  assert.equal(denied.body, null, 'unauthorized request must not be answered')
+  // The adapter answered nothing, so the route must answer 401 itself rather
+  // than leaving the socket hanging.
+  assert.equal(denied.status, 401)
+  assert.equal(denied.body, JSON.stringify({ ok: false, error: 'unauthorized' }))
 
   setAuthorized(true)
   const wrongMethod = mockRes()
@@ -267,6 +274,54 @@ atest('handler honors auth, method guard and unknown sessions', async () => {
   const missing = mockRes()
   await route.handler({ method: 'GET', url: '/lazymemory/state?sessionId=nope' }, missing)
   assert.equal(missing.status, 404)
+})
+
+atest('a denial the adapter already answered is not written twice', async () => {
+  const sessionA = { id: 's1', header: { cwd: '/work/a' } }
+  const routes = new Map()
+  const ctx = {
+    webServer: { register(value) { routes.set(value.path, value); return () => {} } },
+    // Real adapters own the response: they write the 401 before returning false.
+    get() {
+      return {
+        authorizeIndex(req, res) {
+          res.writeHead(401, { 'content-type': 'text/plain' })
+          res.end('nope')
+          return false
+        },
+      }
+    },
+    sessions: { list() { return [sessionA] } },
+  }
+  registerUIRoutes(ctx, {
+    config: () => ({}),
+    storeFor: async () => ({ listNodes: () => [], listBlocks: () => [] }),
+    gateState: () => ({}),
+    directoryOf: (s) => s.header.cwd,
+  })
+  const res = mockRes()
+  await routes.get('/lazymemory/state').handler({ method: 'GET', url: '/lazymemory/state?sessionId=s1' }, res)
+  assert.equal(res.status, 401)
+  assert.equal(res.body, 'nope', 'the adapter body must survive untouched')
+})
+
+atest('a throwing adapter still produces a 401 instead of a hung request', async () => {
+  const sessionA = { id: 's1', header: { cwd: '/work/a' } }
+  const routes = new Map()
+  const ctx = {
+    webServer: { register(value) { routes.set(value.path, value); return () => {} } },
+    get() { return { authorizeIndex() { throw new Error('boom') } } },
+    sessions: { list() { return [sessionA] } },
+  }
+  registerUIRoutes(ctx, {
+    config: () => ({}),
+    storeFor: async () => ({ listNodes: () => [], listBlocks: () => [] }),
+    gateState: () => ({}),
+    directoryOf: (s) => s.header.cwd,
+  })
+  const res = mockRes()
+  await routes.get('/lazymemory/state').handler({ method: 'GET', url: '/lazymemory/state?sessionId=s1' }, res)
+  assert.equal(res.status, 401)
 })
 
 atest('handler sets no-store JSON headers on success', async () => {

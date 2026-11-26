@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { applyUIAction, UI_ACTIONS } from '../lib/ui-actions.js'
 import { registerUIRoutes } from '../lib/ui-routes.js'
+import { visibleInSpace } from '../lib/nodes.js'
 
 let passed = 0
 async function test(label, body) {
@@ -125,7 +126,13 @@ await test('globalize/localize toggles scope reversibly and honors visibility', 
   const localized = await applyUIAction({ store, action: 'localize', id: 'n1', spaceId: 'ws:/work/a', sessionId: 's1' })
   assert.equal(localized.ok, true)
   assert.equal(store.getNode('n1').scope, 'session')
-  assert.match(localized.text, /session-scoped/)
+  assert.match(localized.text, /only to this session/)
+  // "Session-scoped" must actually mean private: in a folder space a
+  // session-scoped node is readable by every session in the folder, so
+  // localize has to move it into the private space as well.
+  assert.equal(store.getNode('n1').spaceId, 'session:s1')
+  assert(visibleInSpace(store.getNode('n1'), 'ws:/work/a', 's1'), 'the owner still sees it')
+  assert(!visibleInSpace(store.getNode('n1'), 'ws:/work/a', 's2'), 'a neighbour in the same folder does not')
   // A node from another space cannot be made global from here.
   await assert.rejects(() => applyUIAction({
     store, action: 'globalize', id: 'n2', spaceId: 'ws:/work/a', sessionId: 's1',

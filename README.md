@@ -138,7 +138,8 @@ External nodes are selected by a stable id tiebreak, never by the current query,
 the reserved slot does not churn every step. Deliberate cross-session reads use
 `memory_search` / `memory_recall`. Short-tier demotion is likewise budgeted per
 owner when `shortBudgetPerOwner: true` (default), so one agent's activity cannot
-demote another agent's short memory to long.
+demote another agent's short memory to long. Permanent nodes are shared, so they
+compete inside the running session's budget instead of getting a separate one.
 
 **Deduplication.** The rendered index is hashed; `injectOnChangeOnly: true` (default)
 skips the step when the hash matches the last injected one. The dedup key is
@@ -184,10 +185,10 @@ otherwise                       → ln(1 + accessCount)
 `incomingRefs` counts distinct *other* nodes whose links point at this one, so being
 referenced from an episode is worth more than being merely recent.
 
-**Focus set.** `memory_recall` is an allowlist, not a free-for-all. Each step the gate
-builds a focus set: the top `focusShortMax` (8) short-tier nodes by activation, plus up
-to `focusMatchMax` (4) long-tier nodes whose text overlaps the current query. A recall
-outside that set is denied unless the model overrides.
+**Access is open; volume is budgeted.** `memory_recall` accepts any node id. There is
+no focus allowlist and no override budget: what the model sees by default is decided
+by the injected index, not by a precomputed set of readable ids. A node found through
+`memory_search`, a link or a trace is always readable — cross-workspace included.
 
 **Budgets.**
 
@@ -195,15 +196,13 @@ outside that set is denied unless the model overrides.
 | --- | --- | --- |
 | `maxRecallsPerStep` | `2` | recalls charged per step |
 | `maxBodyTokensPerStep` | `1500` | summed body tokens actually spent this step |
-| `budgetWindowSteps` | `8` | sliding window for trace and override budgets |
+| `budgetWindowSteps` | `8` | sliding window for the trace budget |
 | `maxTraceNodesPerWindow` | `8` | nodes a trace may visit per window |
-| `overrideBudgetPerWindow` | `2` | paid overrides per window |
 
-Denials are explicit and actionable — for example
+Within a step, a node can only be loaded once (`seenIds`). Denials are explicit and
+actionable — for example
 `step body-token budget exhausted … (activate:true then read with depth='value')`.
-An override (`memory_recall({ id, override: true, reason: '…' })`) is logged through
-`store.recordTraceFailure({ mode: 'override', … })`, so overrides are auditable and
-countable.
+Read with `depth:'value'|'abstract'` when a full body would exceed the token budget.
 
 Enforcement lives in `ctx.tools.guard()` on `memory_recall` and `memory_trace`, which
 the host consults regardless of tool-listener order — a plugin cannot sidestep it by
@@ -219,10 +218,12 @@ registering earlier.
   `archiveImportanceMax` (0).
 
 Archiving is a staging move, not a delete. The body is written to the archive file and
-replaced in the row by a marker; nothing is ever removed automatically.
+replaced in the row by a marker; nothing is ever removed automatically. If the archive
+file is later lost, the node stays archived and restoring it fails with a clear message
+rather than promoting a placeholder body into the live index.
 
 **Turning it off.** `tieringEnabled: false` disables the gate, demotion, archiving,
-reminders and the recall allowlist. It does **not** bring back block-body injection —
+reminders and the recall budgets. It does **not** bring back block-body injection —
 the index is still the only thing injected. What you get is unbudgeted recall.
 
 ### 5. Maintenance and portability
@@ -313,9 +314,9 @@ tool returns at most 4000 characters.
 | Tool | Arguments | Behaviour |
 | --- | --- | --- |
 | `memory_index` | none | Prints the index for this session, exactly as injected |
-| `memory_search` | `query`, `tags`[], `limit` (default `searchLimit` 8) | Keyword/tag ranking over nodes; prints `indexLine(node)` plus `score=` |
-| `memory_recall` | `id`, `depth` (`value`/`abstract`/`body`/`source`, default `body`), `override`, `reason`, `activate` | Loads a body within budget; `activate` moves the node back to `short`; touches `accessCount` |
-| `memory_trace` | `query`, `startId`, `desire` (0–3, default 3), `predictedValue` (0–3), `mode` (`chain`/`full`/`auto`) | Walks links or scans the store; desire maps deterministically to hops 3→8, 2→4, 1→2, 0→1 |
+| `memory_search` | `query`, `tags`[], `limit` (default `searchLimit` 5) | Keyword/tag ranking over nodes; the fallback when traversal is not the right shape |
+| `memory_recall` | `id`, `depth` (`value`/`abstract`/`body`/`source`, default `body`), `activate` | Loads any node by id within budget; `activate` moves the node back to `short`; touches `accessCount` |
+| `memory_trace` | `query`, `startId`, `desire` (0–3, default 3), `predictedValue` (0–3), `mode` (`chain`/`full`/`auto`) | Walks links or scans the store. Desire caps the walk (3→8, 2→4, 1→2, 0→1 hops) but the walk stops at the first node matching `query`; each hop prefers the linked neighbour with the best query overlap, then the highest effective importance. An exhausted walk returns its best remaining neighbours for resumption |
 | `memory_write` | `title` + `body` (required), `abstract`, `tags`[], `importance` (0–3, default 0), `scope` (default `permanent`), `kind` (default `fact`) | Writes a node directly |
 | `memory_giveup` | `reason`, `ids`[] | Ends a lookup, records a trace failure and misses; deletes nothing |
 
@@ -420,8 +421,10 @@ compaction reuses the host's summarizer and never uses `provider` / `model`.
 | --- | --- | --- |
 | `recallMaxChars` | `4000` | Cap on a recalled body |
 | `sourceMaxChars` | `8000` | Cap on a source excerpt |
-| `chainDepth` | `3` | Links followed when walking a chain |
-| `searchLimit` | `8` | Default `memory_search` limit |
+| `chainDepth` | `3` | Deprecated, no effect. Link ids are always listed in full (character-bounded). Kept so existing configs still validate. |
+| `searchLimit` | `5` | Default `memory_search` limit (search is the fallback) |
+| `autoRelatedLinks` | `true` | Link new nodes to recent tag-sharing nodes so traversal has branches |
+| `relatedLinksMax` | `3` | Cap on `related` edges written per node |
 | `injectMaxTokens` | `800` | Block budget used by the `memory_status` cost estimate |
 | `memoryMaxTokens` | `400` | Permanent-memory budget in that same estimate |
 | `maxActiveBlocks` | `8` | Largest block set counted by that estimate |
@@ -436,15 +439,11 @@ compaction reuses the host's summarizer and never uses `provider` / `model`.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `tieringEnabled` | `true` | Enables the gate, budgets, reminders and tier moves |
-| `lookupGateEnabled` | `true` | Enables the recall allowlist and budgets |
 | `activationDecay` | `0.15` | Age penalty in the activation score |
-| `focusShortMax` | `8` | Short-tier nodes in the focus set |
-| `focusMatchMax` | `4` | Long-tier query matches in the focus set |
 | `maxRecallsPerStep` | `2` | Recalls per step |
 | `maxBodyTokensPerStep` | `1500` | Body tokens per step |
 | `maxTraceNodesPerWindow` | `8` | Trace visits per window |
-| `budgetWindowSteps` | `8` | Window length for trace and override budgets |
-| `overrideBudgetPerWindow` | `2` | Paid overrides per window |
+| `budgetWindowSteps` | `8` | Window length for the trace budget |
 | `extensionEnabled` | `false` | Allow explicit, capped budget extensions on `memory_recall` |
 | `extensionMinNeighborValue` / `extensionMinNeighbors` | `2` / `1` | When a node fronts enough high-value unvisited neighbours |
 | `extensionMaxPerStep` / `extensionBodyTokens` | `1` / `1000` | Hard cap and extra tokens per extension |
@@ -487,12 +486,11 @@ compaction reuses the host's summarizer and never uses `provider` / `model`.
 | `maxTranscriptChars` | `12000` | Transcript budget per distillation |
 | `observerConcurrency` | `1` | Concurrent distillation workers |
 | `keepBlocks` | `200` | Blocks retained per store |
-| `storageBackend` | `''` | Forced backend, empty auto-selects |
+| `storageBackend` | `''` | Forced backend (`sqlite` or `json`); empty auto-selects |
 | `memoryScope` | `'home'` | `home` | `workspace` |
 | `memoryDir` | `'.dsh-memory'` | Workspace memory folder name |
 | `workspaceMigrate` | `true` | One-time copy of permanent memories into a workspace store |
-| `workspaceGitignore` | `true` | Write `*` into the workspace memory `.gitignore` |
-| `floorRecencyWindowMs` | `86400000` | Recency floor window |
+| `workspaceGitignore` | `true` | Write `*` into the workspace memory `.gitignore` || `floorRecencyWindowMs` | `86400000` | Recency floor window |
 | `floorRefThreshold` | `1` | Incoming-reference floor gate |
 | `floorInjectThreshold` | `2` | Re-injection floor gate |
 | `maintenanceOnLoad` | `true` | Log a read-only report at load |
@@ -500,7 +498,7 @@ compaction reuses the host's summarizer and never uses `provider` / `model`.
 | `pruneCandidateImportanceMax` | `0` | Prune-candidate ceiling |
 | `pruneCandidateMissThreshold` | `3` | Misses required to be a candidate |
 | `orphanMinAgeMs` | `604800000` | 7 days |
-| `memorySpaceId` | `''` | Stable home space id |
+| `memorySpaceId` | `''` | Explicit shared-space name; empty shares per working folder |
 
 Example:
 
@@ -538,7 +536,27 @@ Caveats:
   backup; copy the directory, or checkpoint first.
 - SQLite is always used for `home`. A JSON unit file is only an environmental fallback
   when `node:sqlite` is unavailable.
-- Changing `memoryScope` to `workspace` affects only that mode.
+
+### Which sessions share memory
+
+`memoryScope` decides **where the store lives**, not **who sees what**. Visibility is
+decided by the session's *space*, and the space is its working folder:
+
+| Resolution order | Space id | Meaning |
+| --- | --- | --- |
+| 1. `memorySpaceId` set | `home:<name>` | A deliberate shared space, independent of folder |
+| 2. session has a working directory | `ws:<normalized cwd>` | Sessions in the same folder share memory |
+| 3. no folder known | `session:<id>` | Last resort: private to that session |
+
+Because step 2 applies in both scopes, two sessions opened in the same directory share
+memory under the default `home` scope exactly as they would under `workspace`; switching
+`memoryScope` moves the file but does not change what a session can see. Use
+`memorySpaceId` only when you want sessions in *different* folders to share one space.
+
+A node stored in the legacy `session:<id>` space stays visible to that session in every
+space, so upgrading does not hide memory written before folder spaces existed. Those
+nodes are not rewritten, so they become visible to a neighbour only when they are
+written again; `/lazymemory adopt` re-tags a whole exported document at once.
 
 ### Workspace scope
 
@@ -588,9 +606,18 @@ If the node summary fails the gate, `compactFallbackToModel` decides what happen
 - `true` (default) — call the model as usual.
 - `false` — **never** call the LLM; a thin node checkpoint replaces the region.
 
-Diagnostic modes appear in logs as `nodes`, `nodes-offline-last-resort`,
-`nodes-too-large`, or `node summary failed: …`, and fall through to the original
-`summarize()` when the model is allowed.
+One documented exception: the shipped transaction frames every summary with a fixed
+preamble, so a region below `MIN_SHRINKABLE_REGION` (a few hundred characters) cannot be
+replaced more cheaply by *any* checkpoint. There, `false` falls back to the model anyway —
+the alternative is a summary the host rejects (`summary is not smaller than the shadowed
+content`) or leaving the region in context. The mode `nodes-offline-model-fallback` announces
+it, so a `false` configuration is model-free except for regions that are too small to compact
+at all.
+
+Diagnostic modes appear in logs as `nodes`, `nodes-thin`, `nodes-offline-last-resort`,
+`nodes-offline-unshrinkable`, `nodes-offline-model-fallback`, `nodes-too-large`, or
+`node summary failed: …`, and fall through to the original `summarize()` when the model is
+allowed.
 
 The patch is ref-counted (`Symbol.for('dsh-lazy-memory.compaction.patched')` /
 `…compaction.host`): multiple hosts can be served, and `restore()` puts the exact
@@ -639,7 +666,8 @@ compaction flag — `softCompaction` plus the `compact*` family is the whole sur
    `Storage: workspace: <cwd>/.dsh-memory/lazy_memory.json` and that the file exists.
    Switch back to `home` and confirm the home store is used again.
 9. With `softCompaction: true`, force a compaction and check the log for a `nodes` or
-   `nodes-offline-last-resort` mode rather than a model call.
+   `nodes-offline-last-resort` mode rather than a model call. A `nodes-offline-model-fallback`
+   mode means the region was below `MIN_SHRINKABLE_REGION`, where no checkpoint can win.
 
 ---
 
@@ -647,8 +675,9 @@ compaction flag — `softCompaction` plus the `compact*` family is the whole sur
 
 - The index is bounded (`injectIndexMaxTokens`, `indexMaxNodes`); a very large graph is
   summarized by ranking, not by growing the context.
-- Recall is budgeted. A model that needs more than `maxRecallsPerStep` bodies must
-  spend overrides (`overrideBudgetPerWindow`) or narrow with `memory_search`.
+- Recall is budgeted. A model that needs more than `maxRecallsPerStep` bodies in one
+  step must narrow the query or continue on the next step. Access itself is open:
+  every node is readable, including across workspaces.
 - **Opt-in expiry (GC).** Nothing is deleted automatically. For users who want to bound
 storage, `gcEnabled: true` unlocks an explicit expiry action (`/lazymemory gc`,
 or the Memory GUI's Maintenance → "Preview expiry" / "Delete N nodes"). A node is
@@ -658,7 +687,10 @@ effective value is at most `gcMaxImportance`. `gcDryRun: true` (default) means t
 action only previews; actual deletion requires `gcDryRun: false` **and** an explicit
 `{apply: true}` / `--apply`. Each run is capped by `gcMaxPerRun` (20), and every
 deletion is appended to the bounded `gcDeletions` audit record in the store global.
-Global/permanent memory is never expired.
+Global/permanent memory is never expired. Both entry points only consider nodes the
+acting session can see (`visibleInSpace`), so one session can never expire another
+session's nodes in a shared store; the reported `value` is still priced against the
+whole store so it matches the panel.
 
 `memory_maintain` is read-only. Its report text still suggests
   `memory_maintain({ apply: true })`; no `apply` argument is implemented, and nothing is

@@ -1,14 +1,14 @@
 /**
  * Tests for the deterministic memory gate: activation, tier planning,
- * reminders, focus sets, lookup budgets, and portable import/adopt.
+ * reminders, lookup budgets, and portable import/adopt.
  */
 
 import assert from 'node:assert/strict'
 import {
   activationScore, rankByActivation, planShortDemotion, planArchiving,
-  overlapScore, planReminder, buildFocusSet,
+  overlapScore, planReminder,
 } from '../lib/activation.js'
-import { guardLookup, planExtensions, newGuardState } from '../lib/gate.js'
+import { guardLookup, planExtensions, newGuardState, settleTrace } from '../lib/gate.js'
 import { createGate } from '../lib/gate.js'
 import { normalizeNode, visibleInSpace, spaceIdFor, NODE_SCHEMA_VERSION } from '../lib/nodes.js'
 import { exportDocument, normalizeDocument, adoptSpace, applyDocument } from '../lib/portability.js'
@@ -102,8 +102,25 @@ await test('planShortDemotion perOwner budgets each session independently', () =
   ]
   const shared = planShortDemotion({ nodes, maxNodes: 3, maxTokens: 1000, minShort: 1, now: NOW })
   assert.equal(shared.demote.length, 1, 'global budget only needs to drop one node to fit three')
-  const perOwner = planShortDemotion({ nodes, maxNodes: 1, maxTokens: 1000, minShort: 1, now: NOW, perOwner: true })
+  const perOwner = planShortDemotion({ nodes, maxNodes: 1, maxTokens: 1000, minShort: 1, now: NOW, perOwner: true, sessionId: 'a' })
   assert.deepEqual(perOwner.demote.sort(), ['a00002', 'b00002'], 'each owner keeps its single hottest node')
+})
+
+await test('planShortDemotion puts permanent nodes in the running session\'s budget', () => {
+  // A permanent node is shared, not a separate owner: it must compete inside the
+  // session running the pass. Keying it to its own '__global' group gave the space
+  // an extra budget of up to shortMaxNodes short nodes.
+  const nodes = [
+    node({ id: 'a00001', sessionId: 'a', scope: 'session', accessCount: 9, tokens: 100 }),
+    node({ id: 'p00001', sessionId: '', scope: 'permanent', accessCount: 1, tokens: 100 }),
+  ]
+  const plan = planShortDemotion({ nodes, maxNodes: 1, maxTokens: 1000, minShort: 1, now: NOW, perOwner: true, sessionId: 'a' })
+  // Both are in one group, so exactly one must go — and it is the colder one.
+  assert.deepEqual(plan.demote, ['p00001'])
+  // Without an owner id the pass cannot tell sessions apart, so it degrades to one
+  // shared budget rather than inventing a key that would exempt the permanent node.
+  const anonymous = planShortDemotion({ nodes, maxNodes: 1, maxTokens: 1000, minShort: 1, now: NOW, perOwner: true })
+  assert.deepEqual(anonymous.demote, ['p00001'])
 })
 
 await test('planArchiving only archives old, unused, low-value long nodes', () => {
@@ -114,16 +131,11 @@ await test('planArchiving only archives old, unused, low-value long nodes', () =
   assert.deepEqual(ids, ['n00001'])
 })
 
-await test('overlapScore and buildFocusSet combine short nodes and long matches', () => {
-  const short = node({ id: 'n00001', tier: 'short' })
+await test('overlapScore separates query matches from cold nodes', () => {
   const matched = node({ id: 'n00002', tier: 'long', tags: ['deployment'] })
   const cold = node({ id: 'n00003', tier: 'long', tags: ['cooking'] })
   assert(overlapScore(matched, 'deployment issue') > 0)
   assert.equal(overlapScore(cold, 'deployment issue'), 0)
-  const focus = buildFocusSet({ nodes: [short, matched, cold], query: 'deployment', now: NOW })
-  assert(focus.has('n00001'))
-  assert(focus.has('n00002'))
-  assert(!focus.has('n00003'))
 })
 
 await test('planReminder respects cadence, cooldown, and budgets', () => {
@@ -135,42 +147,106 @@ await test('planReminder respects cadence, cooldown, and budgets', () => {
   assert(!cooled.some(n => n.id === 'n00001'))
 })
 
-await test('guardLookup denies out-of-focus ids and charges the whole trace walk', () => {
+await test('guardLookup allows any id but still budgets recall and charges the whole trace walk', () => {
   const cfg = {
-    lookupGateEnabled: true, maxRecallsPerStep: 2, maxTraceNodesPerWindow: 6,
-    maxBodyTokensPerStep: 1500, overrideBudgetPerWindow: 1, recallMaxChars: 4000, fullScanBudget: 500,
+    maxRecallsPerStep: 2, maxTraceNodesPerWindow: 6,
+    maxBodyTokensPerStep: 1500, recallMaxChars: 4000, fullScanBudget: 500,
   }
-  const state = { step: 3, turn: 1, recalls: 0, traceNodes: 0, bodyTokens: 0, seenIds: new Set(), overrides: 0 }
-  const focus = new Set(['n00001'])
-  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00009' }, focus, cfg }) ?? '', /outside this step's focus/)
-  // A value-depth lookup costs less, so two fit inside the body budget.
-  assert.equal(guardLookup({ state, name: 'memory_recall', args: { id: 'n00001', depth: 'value' }, focus, cfg }), undefined)
-  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00001' }, focus, cfg }) ?? '', /already loaded/)
-  assert.equal(guardLookup({ state, name: 'memory_recall', args: { id: 'n00001', override: true, reason: 'needed', depth: 'value' }, focus, cfg }), undefined)
-  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00009', override: true }, focus, cfg }) ?? '', /override budget exhausted/)
-  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00008', depth: 'body' }, focus, cfg }) ?? '', /step recall budget exhausted|body-token budget|outside this step's focus/)
+  const state = { step: 3, turn: 1, recalls: 0, traceNodes: 0, bodyTokens: 0, seenIds: new Set() }
+  // An id never injected, from an unrelated space, is still readable. Only the
+  // per-step seen set and the body/recall budgets may stop a lookup.
+  assert.equal(guardLookup({ state, name: 'memory_recall', args: { id: 'n00009', depth: 'value' }, cfg }), undefined)
+  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00009' }, cfg }) ?? '', /already loaded/)
+  // No override budget exists: an override flag is simply ignored, not charged.
+  assert.equal(guardLookup({ state, name: 'memory_recall', args: { id: 'n00001', override: true, reason: 'needed', depth: 'value' }, cfg }), undefined)
+  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00008', depth: 'body' }, cfg }) ?? '', /step recall budget exhausted|body-token budget/)
   const traceState = newGuardStateForTest()
   traceState.step = 4
-  assert.equal(guardLookup({ state: traceState, name: 'memory_trace', args: { desire: 2 }, focus, cfg }), undefined)
+  assert.equal(guardLookup({ state: traceState, name: 'memory_trace', args: { desire: 2 }, cfg }), undefined)
   assert.equal(traceState.traceNodes, 4)
-  assert.match(guardLookup({ state: traceState, name: 'memory_trace', args: { desire: 2 }, focus, cfg }) ?? '', /trace-node budget exhausted/)
+  assert.match(guardLookup({ state: traceState, name: 'memory_trace', args: { desire: 2 }, cfg }) ?? '', /trace-node budget exhausted/)
   // A cap below the 8-hop desire-3 depth still denies, but the shipped default (8) admits it.
-  assert.match(guardLookup({ state: newGuardStateForTest(), name: 'memory_trace', args: { desire: 3 }, focus: new Set(), cfg: { ...cfg, maxTraceNodesPerWindow: 6 } }) ?? '', /trace-node budget exhausted/)
+  assert.match(guardLookup({ state: newGuardStateForTest(), name: 'memory_trace', args: { desire: 3 }, cfg: { ...cfg, maxTraceNodesPerWindow: 6 } }) ?? '', /trace-node budget exhausted/)
   const desire3State = newGuardStateForTest()
-  assert.equal(guardLookup({ state: desire3State, name: 'memory_trace', args: { desire: 3 }, focus: new Set(), cfg: { ...cfg, maxTraceNodesPerWindow: 8 } }), undefined)
+  assert.equal(guardLookup({ state: desire3State, name: 'memory_trace', args: { desire: 3 }, cfg: { ...cfg, maxTraceNodesPerWindow: 8 } }), undefined)
   assert.equal(desire3State.traceNodes, 8)
 })
 
-function newGuardStateForTest() {
-  return { step: -1, turn: 1, recalls: 0, traceNodes: 0, bodyTokens: 0, seenIds: new Set(), overrides: 0 }
+await test('settleTrace refunds hops a walk never took', () => {
+  const settings = {
+    maxRecallsPerStep: 4, maxTraceNodesPerWindow: 8,
+    maxBodyTokensPerStep: 1500, recallMaxChars: 4000, fullScanBudget: 500,
+  }
+  const state = newGuardStateForTest()
+  state.step = 3
+  assert.equal(guardLookup({ state, name: 'memory_trace', args: { desire: 3 }, cfg: settings }), undefined)
+  // The ceiling was charged provisionally: 8 of the 8-node window.
+  assert.equal(state.traceNodes, 8)
+  // The walk stopped after 2 hops, so only 2 should remain charged.
+  settleTrace({ state, visited: 2 })
+  assert.equal(state.traceNodes, 2)
+  assert.equal(state.pendingTrace, undefined)
+  // The refund is what makes a second trace possible at all: before settling,
+  // any further trace was denied because the ceiling had consumed the window.
+  assert.equal(guardLookup({ state, name: 'memory_trace', args: { desire: 1 }, cfg: settings }), undefined)
+  assert.equal(state.traceNodes, 4)
+  // Settling the same call twice is a no-op rather than a double refund: the
+  // second call finds no pending charge and leaves the counter alone.
+  settleTrace({ state, visited: 1 })
+  assert.equal(state.traceNodes, 3)
+  settleTrace({ state, visited: 1 })
+  assert.equal(state.traceNodes, 3)
+  // A walk that used its whole budget refunds nothing.
+  const full = newGuardStateForTest()
+  full.step = 1
+  guardLookup({ state: full, name: 'memory_trace', args: { desire: 1 }, cfg: settings })
+  assert.equal(full.traceNodes, 2)
+  settleTrace({ state: full, visited: 2 })
+  assert.equal(full.traceNodes, 2)
+})
+
+function newGuardStateForTest() {  return { step: -1, turn: 1, recalls: 0, traceNodes: 0, bodyTokens: 0, seenIds: new Set(), overrides: 0 }
 }
+
+await test('maintainTiers archives tier and state together so GC can see the node', async () => {
+  // Regression: archiving used to set only the tier, leaving state='active'.
+  // lib/gc.js skips active nodes, so gate-archived memory was immortal and the
+  // `[archived]` index marker was unreachable.
+  const cfg = {
+    tieringEnabled: true, shortMaxNodes: 8, shortMaxTokens: 4000, shortMinNodes: 1,
+    // Archive everything: no wait, no activation ceiling, no miss floor.
+    archiveAfterMs: 0, archiveActivationMax: Infinity, archiveMissMin: 0,
+    archiveImportanceMax: 3, activationDecay: 0.15,
+  }
+  const gate = createGate(() => cfg)
+  const stored = new Map()
+  const nodes = [
+    normalizeNode({ id: 'n00001', kind: 'fact', scope: 'session', sessionId: 's1', body: 'a', tier: 'long', state: 'active', createdAt: NOW, lastAccessedAt: NOW, importance: 0 }, 'n00001'),
+    normalizeNode({ id: 'n00002', kind: 'fact', scope: 'session', sessionId: 's1', body: 'b', tier: 'long', state: 'active', createdAt: NOW, lastAccessedAt: NOW, importance: 0 }, 'n00002'),
+  ]
+  for (const n of nodes) stored.set(n.id, n)
+  const store = {
+    nodesForSession: () => [...stored.values()],
+    setNodeTier: async (id, tier, extra = {}) => {
+      const next = { ...stored.get(id), ...extra, tier }
+      stored.set(id, next)
+      return next
+    },
+  }
+  const result = await gate.maintainTiers({ store, sessionId: 's1', spaceId: 'ws:proj', now: NOW })
+  assert(result.archived.length > 0, 'expected the gate to archive at least one node')
+  for (const id of result.archived) {
+    assert.equal(stored.get(id).tier, 'archived')
+    assert.equal(stored.get(id).state, 'archived', 'state must move with the tier or GC skips the node')
+  }
+  gate.forget()
+})
 
 await test('planStep opens a fresh guard window and tracks reminders per step', () => {
   const cfg = {
-    tieringEnabled: true, lookupGateEnabled: true,
+    tieringEnabled: true,
     reminderEveryNSteps: 6, reminderCooldownSteps: 12, reminderMaxNodes: 3,
     reminderMaxTokens: 300, reminderMaxPerWindow: 2, budgetWindowSteps: 8,
-    focusShortMax: 8, focusMatchMax: 4,
     shortMaxNodes: 8, shortMaxTokens: 4000, shortMinNodes: 1,
     archiveAfterMs: 999999999, archiveActivationMax: 0, archiveMissMin: 3, archiveImportanceMax: 0,
     activationDecay: 0.15, recallMaxChars: 4000,
@@ -179,22 +255,22 @@ await test('planStep opens a fresh guard window and tracks reminders per step', 
   const nodes = [node({ id: 'n00001', accessCount: 5 }), node({ id: 'n00002', accessCount: 4 })]
   const store = { nodesForSession: () => nodes }
   const first = gate.planStep({ store, sessionId: 's1', spaceId: 'ws:proj', turn: 1, step: 1, now: NOW })
-  assert(first.focus.size > 0)
+  assert.equal(first.focus, undefined, 'planStep no longer publishes a focus allowlist')
   const g = first.state.guard
   assert.equal(g.step, first.state.globalStep)
-  assert.equal(guardLookup({ state: g, name: 'memory_recall', args: { id: 'n00001', depth: 'value' }, focus: first.focus, cfg: { ...cfg, maxRecallsPerStep: 2, maxBodyTokensPerStep: 1500 } }), undefined)
+  assert.equal(guardLookup({ state: g, name: 'memory_recall', args: { id: 'n00001', depth: 'value' }, cfg: { ...cfg, maxRecallsPerStep: 2, maxBodyTokensPerStep: 1500 } }), undefined)
   const second = gate.planStep({ store, sessionId: 's1', spaceId: 'ws:proj', turn: 1, step: 2, now: NOW })
   assert.equal(second.state.guard.recalls, 0, 'a new step resets the recall budget')
   gate.forget()
 })
 
-await test('lookup budgets use a sliding step window, not turn boundaries', () => {
+await test('trace budgets use a sliding step window, not turn boundaries', () => {
   const cfg = {
-    tieringEnabled: true, lookupGateEnabled: true,
+    tieringEnabled: true,
     reminderEveryNSteps: 999, reminderMaxPerWindow: 0, budgetWindowSteps: 4,
-    focusShortMax: 8, focusMatchMax: 4, maxRecallsPerStep: 5,
+    maxRecallsPerStep: 5,
     maxBodyTokensPerStep: 1500, recallMaxChars: 4000,
-    overrideBudgetPerWindow: 2, maxTraceNodesPerWindow: 6,
+    maxTraceNodesPerWindow: 6,
     fullScanBudget: 500, trivialFloor: 1, trivialGiveupHops: 5,
     fullScanPredictedMin: 3, fullScanDesireMin: 3,
     shortMaxNodes: 8, shortMaxTokens: 4000, shortMinNodes: 1,
@@ -203,66 +279,92 @@ await test('lookup budgets use a sliding step window, not turn boundaries', () =
   }
   const gate = createGate(() => cfg)
   const store = { nodesForSession: () => [] }
-  const focus = new Set(['n00001', 'n00002', 'n00003', 'n00004'])
   const step = (turn = 1) => gate.planStep({ store, sessionId: 's1', spaceId: 'ws:x', turn, step: 0, now: NOW })
 
-  // Spend both overrides at global step 1.
+  // A desire-2 chain trace charges 4 hops; one fits in the 6-node window.
   const s1 = step()
-  for (const id of ['n00001', 'n00002']) {
+  for (let index = 0; index < 2; index += 1) {
     assert.equal(guardLookup({
       state: s1.state.guard, name: 'memory_recall',
-      args: { id, depth: 'value', override: true, reason: 'test' }, focus, cfg,
+      args: { id: `n0000${index + 1}`, depth: 'value' }, cfg,
     }), undefined)
   }
-  // Same turn, next step: charges from global step 1 are still inside the
-  // 4-step window.
+  assert.equal(guardLookup({
+    state: s1.state.guard, name: 'memory_trace',
+    args: { desire: 2, predictedValue: 0, mode: 'chain' }, cfg,
+  }), undefined)
+  // Same turn, next step: the per-step recall allowance resets, but the trace
+  // charge from global step 1 is still inside the 4-step window.
   const s2 = step()
   assert.equal(s2.state.guard.recalls, 0, 'per-step recall budget resets')
   assert.equal(s2.state.guard.seenIds.size, 0, 'per-step seen set resets')
   assert.match(guardLookup({
-    state: s2.state.guard, name: 'memory_recall',
-    args: { id: 'n00003', depth: 'value', override: true, reason: 'test' }, focus, cfg,
-  }) ?? '', /override budget exhausted/)
+    state: s2.state.guard, name: 'memory_trace',
+    args: { desire: 2, predictedValue: 0, mode: 'chain' }, cfg,
+  }) ?? '', /trace-node budget exhausted/)
 
   // Still same turn, but global step 5 is outside the window (5 - 1 >= 4), so
   // charges from step 1 expire — no new turn required.
   step(); step() // advance globalStep 3 -> 5
   const s5 = step()
-  const s5state = s5.state
-  assert.equal(s5state.globalStep, 5)
-  assert.equal(s5state.windows.overrides.length, 0, 'old charges leave the window')
+  assert.equal(s5.state.globalStep, 5)
+  assert.equal(s5.state.windows.traceNodes.length, 0, 'old charges leave the window')
   assert.equal(guardLookup({
-    state: s5.state.guard, name: 'memory_recall',
-    args: { id: 'n00004', depth: 'value', override: true, reason: 'test' }, focus, cfg,
+    state: s5.state.guard, name: 'memory_trace',
+    args: { desire: 2, predictedValue: 0, mode: 'chain' }, cfg,
   }), undefined, 'a fresh window grants a fresh allowance without a new turn')
 
-  // Trace nodes obey the same window: a new turn alone does not reset them.
+  // A new turn alone does not reset the window: s5's charge is still live at
+  // global step 6 even though the turn number jumps to 10.
   const t1 = step(10)
-  assert.equal(guardLookup({
-    state: t1.state.guard, name: 'memory_trace',
-    args: { desire: 2, predictedValue: 0, mode: 'chain' }, focus, cfg,
-  }), undefined)
-  const t2 = step(11) // new turn, same window
+  assert.equal(t1.state.guard.turn, 10)
   assert.match(guardLookup({
-    state: t2.state.guard, name: 'memory_trace',
-    args: { desire: 2, predictedValue: 0, mode: 'chain' }, focus, cfg,
+    state: t1.state.guard, name: 'memory_trace',
+    args: { desire: 2, predictedValue: 0, mode: 'chain' }, cfg,
   }) ?? '', /trace-node budget exhausted/, 'a new turn does not reset the trace window')
   gate.forget()
 })
 
-await test('guardLookup is a no-op when disabled', () => {
+await test('no config key can switch off the recall budgets', () => {
+  // The old lookupGateEnabled escape hatch is gone: a model that knows an id may
+  // always read it, but the volume caps apply unconditionally.
   const state = newGuardStateForTest()
   state.step = 1
-  assert.equal(guardLookup({ state, name: 'memory_recall', args: { id: 'x' }, focus: new Set(), cfg: { lookupGateEnabled: false } }), undefined)
+  const cfg = { maxRecallsPerStep: 1, maxBodyTokensPerStep: 1000, recallMaxChars: 4000 }
+  assert.equal(guardLookup({ state, name: 'memory_recall', args: { id: 'a', depth: 'value' }, cfg }), undefined)
+  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'b', depth: 'value' }, cfg }) ?? '', /step recall budget exhausted/)
 })
 
-await test('spaceIdFor is portable for workspace and stable home names', () => {
+await test('spaceIdFor shares a folder by default and stays portable', () => {
   const ws = spaceIdFor({ id: 's1' }, { memoryScope: 'workspace', memorySpaceId: '' }, () => 'C:\\Work\\Proj\\')
   assert.match(ws, /^ws:c:\/work\/proj$/)
   const home = spaceIdFor({ id: 's1' }, { memoryScope: 'home', memorySpaceId: 'MyPC' })
   assert.equal(home, 'home:MyPC')
+  // The space is the working folder, not the store location: the shipped
+  // default (home scope) must share a folder exactly as workspace scope does.
+  // Regression: this used to fall through to `session:s1`, so every session got
+  // a private space and cross-session sharing was unreachable by default.
+  const defaultScope = spaceIdFor({ id: 's1' }, { memoryScope: 'home', memorySpaceId: '' }, () => 'C:\\Work\\Proj\\')
+  assert.equal(defaultScope, ws, 'both scopes resolve the same folder to the same space')
+  // Two sessions in one folder share; another folder does not.
+  const dirOf = () => 'C:\\Work\\Proj'
+  assert.equal(
+    spaceIdFor({ id: 's2' }, { memoryScope: 'home' }, dirOf),
+    spaceIdFor({ id: 's3' }, { memoryScope: 'home' }, dirOf),
+  )
+  assert.notEqual(
+    spaceIdFor({ id: 's2' }, { memoryScope: 'home' }, () => 'C:\\Work\\Other'),
+    spaceIdFor({ id: 's3' }, { memoryScope: 'home' }, dirOf),
+  )
+  // An explicit name still wins over the folder, for a deliberate shared space.
+  assert.equal(spaceIdFor({ id: 's1' }, { memoryScope: 'home', memorySpaceId: 'Team' }, dirOf), 'home:Team')
+  // ...but not in workspace scope, where the store is keyed by folder and a
+  // name would hide every node already written under the folder space.
+  assert.equal(spaceIdFor({ id: 's1' }, { memoryScope: 'workspace', memorySpaceId: 'Team' }, dirOf), ws)
+  // No folder known: the legacy per-session space is the last resort.
   const legacy = spaceIdFor({ id: 's1' }, { memoryScope: 'home', memorySpaceId: '' })
   assert.equal(legacy, 'session:s1')
+  assert.equal(spaceIdFor(undefined, { memoryScope: 'home', memorySpaceId: '' }), '')
 })
 
 await test('visibleInSpace includes permanent, same-space, and legacy same-session nodes', () => {
@@ -274,6 +376,20 @@ await test('visibleInSpace includes permanent, same-space, and legacy same-sessi
   assert(visibleInSpace(same, 'ws:proj', 's1'))
   assert(visibleInSpace(legacy, 'ws:proj', 's1'))
   assert(!visibleInSpace(other, 'ws:proj', 's1'))
+})
+
+await test('a node in a legacy session: space stays visible to its owner only', () => {
+  // Stores written before folder spaces hold `session:<id>` nodes. Moving the
+  // default to folder spaces must not make them disappear for their owner, and
+  // must not leak them to a neighbour either.
+  const own = node({ id: 'old1', sessionId: 's1', spaceId: 'session:s1' })
+  const foreign = node({ id: 'old2', sessionId: 's2', spaceId: 'session:s2' })
+  assert(visibleInSpace(own, 'ws:proj', 's1'), 'the owner still sees its legacy node')
+  assert(!visibleInSpace(own, 'ws:proj', 's2'), 'a neighbour does not see it')
+  assert(!visibleInSpace(foreign, 'ws:proj', 's1'), 'the reverse does not leak either')
+  // A node already in the folder space is visible to both sessions there.
+  const shared = node({ id: 'new1', sessionId: 's1', spaceId: 'ws:proj' })
+  assert(visibleInSpace(shared, 'ws:proj', 's2'))
 })
 
 await test('export/adopt/import moves memory without rewriting record ids', async () => {
@@ -313,7 +429,7 @@ await test('normalizeDocument rejects a foreign unit', () => {
 
 // ---- explicit, capped budget extensions -----------------------------------
 const EXT_CFG = {
-  lookupGateEnabled: true,
+  
   extensionEnabled: true,
   extensionMinNeighborValue: 2,
   extensionMinNeighbors: 1,
@@ -322,7 +438,7 @@ const EXT_CFG = {
   maxRecallsPerStep: 1,
   maxBodyTokensPerStep: 100,
   recallMaxChars: 400,
-  overrideBudgetPerWindow: 2,
+  
   budgetWindowSteps: 8,
 }
 
@@ -353,9 +469,9 @@ await test('explicit extend relaxes only recall/body budgets when neighbours qua
   state.extensionEligible = planExtensions({ nodes: extNodes, cfg: EXT_CFG, now: NOW })
   const focus = new Set(['n00001'])
   // Without extend it is denied.
-  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00001', depth: 'value' }, focus, cfg: EXT_CFG }) ?? '', /recall budget exhausted/)
+  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00001', depth: 'value' }, cfg: EXT_CFG }) ?? '', /recall budget exhausted/)
   // With extend, the extra allowance admits it.
-  assert.equal(guardLookup({ state, name: 'memory_recall', args: { id: 'n00001', depth: 'value', extend: true }, focus, cfg: EXT_CFG }), undefined)
+  assert.equal(guardLookup({ state, name: 'memory_recall', args: { id: 'n00001', depth: 'value', extend: true }, cfg: EXT_CFG }), undefined)
   assert.equal(state.extensions, 1)
 })
 
@@ -369,27 +485,30 @@ await test('extend is denied when disabled, over cap, or without high-value unvi
     return s
   }
   const focus = new Set(['n00001'])
-  assert.match(guardLookup({ state: mk(), name: 'memory_recall', args: { id: 'n00001', extend: true }, focus, cfg: { ...EXT_CFG, extensionEnabled: false } }) ?? '', /extensions are disabled/)
+  assert.match(guardLookup({ state: mk(), name: 'memory_recall', args: { id: 'n00001', extend: true }, cfg: { ...EXT_CFG, extensionEnabled: false } }) ?? '', /extensions are disabled/)
   const capped = mk()
   capped.extensions = 1
-  assert.match(guardLookup({ state: capped, name: 'memory_recall', args: { id: 'n00001', extend: true }, focus, cfg: EXT_CFG }) ?? '', /extension budget exhausted/)
+  assert.match(guardLookup({ state: capped, name: 'memory_recall', args: { id: 'n00001', extend: true }, cfg: EXT_CFG }) ?? '', /extension budget exhausted/)
   const noNeighbours = mk()
   noNeighbours.extensionEligible = new Map([['n00001', ['n00002']]])
   noNeighbours.seenIds.add('n00002')
-  assert.match(guardLookup({ state: noNeighbours, name: 'memory_recall', args: { id: 'n00001', extend: true }, focus, cfg: EXT_CFG }) ?? '', /unvisited high-value neighbour/)
+  assert.match(guardLookup({ state: noNeighbours, name: 'memory_recall', args: { id: 'n00001', extend: true }, cfg: EXT_CFG }) ?? '', /unvisited high-value neighbour/)
 })
 
-await test('extend never bypasses focus, override, or trace budgets', () => {
+await test('extend never bypasses the recall or trace budgets', () => {
   const state = newGuardState()
   state.step = 0
   state.recalls = 1
   state.bodyTokens = 100
   state.extensionEligible = planExtensions({ nodes: extNodes, cfg: EXT_CFG, now: NOW })
-  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00009', extend: true }, focus: new Set(), cfg: EXT_CFG }) ?? '', /outside this step's focus/)
+  // An out-of-focus id is now readable like any other; extend does not change
+  // that. Its neighbour requirement is still checked, so a node with no eligible
+  // neighbours cannot use the extension to slip past the body budget.
+  assert.match(guardLookup({ state, name: 'memory_recall', args: { id: 'n00009', extend: true }, cfg: EXT_CFG }) ?? '', /unvisited high-value neighbour/)
   const traceState = newGuardState()
   traceState.step = 0
   traceState.recalls = 1
-  assert.match(guardLookup({ state: traceState, name: 'memory_trace', args: { desire: 3, extend: true }, focus: new Set(), cfg: { ...EXT_CFG, maxTraceNodesPerWindow: 1 } }) ?? '', /trace-node budget exhausted/)
+  assert.match(guardLookup({ state: traceState, name: 'memory_trace', args: { desire: 3, extend: true }, cfg: { ...EXT_CFG, maxTraceNodesPerWindow: 1 } }) ?? '', /trace-node budget exhausted/)
 })
 
 console.log(`\n${passed} checks passed`)

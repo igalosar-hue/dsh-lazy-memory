@@ -20,6 +20,11 @@ globalThis.window = {
 /** Optional per-call `useState` values, used to render the loaded memory view. */
 let useStateOverrides = null
 let useStateIndex = 0
+/** Setter calls recorded during a render, keyed by the `useState` call index. */
+let stateUpdates = []
+let recordingUpdates = false
+/** `useEffect` callbacks captured during a render. */
+let effectCallbacks = []
 
 /** Minimal React stand-in: elements keep their type and props. */
 const React = {
@@ -28,12 +33,27 @@ const React = {
   },
   Fragment: 'Fragment',
   useState(initial) {
-    if (useStateOverrides !== null && useStateIndex < useStateOverrides.length) {
-      return [useStateOverrides[useStateIndex++], () => {}]
+    const slot = useStateIndex++
+    const setter = (next) => {
+      if (!recordingUpdates) return
+      // Apply functional updates the way React would so a test can read the
+      // resulting state, not just the argument that was passed.
+      const current = useStateOverrides !== null && slot < useStateOverrides.length
+        ? useStateOverrides[slot]
+        : (typeof initial === 'function' ? initial() : initial)
+      stateUpdates.push({ slot, value: typeof next === 'function' ? next(current) : next })
     }
-    return [typeof initial === 'function' ? initial() : initial, () => {}]
+    if (useStateOverrides !== null && slot < useStateOverrides.length) {
+      return [useStateOverrides[slot], setter]
+    }
+    return [typeof initial === 'function' ? initial() : initial, setter]
   },
-  useEffect() {},
+  useEffect(callback) {
+    // Record instead of running: a test can then invoke the effect itself and
+    // observe the network calls it makes, which is how the fetch helpers get
+    // covered without a browser.
+    if (recordingUpdates) effectCallbacks.push(callback)
+  },
   useCallback(fn) { return fn },
 }
 
@@ -48,6 +68,23 @@ let failures = 0
 function check(label, run) {
   try {
     run()
+    console.log(`ok   ${label}`)
+  } catch (error) {
+    failures += 1
+    console.error(`FAIL ${label}\n     ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/**
+ * Async variant of {@link check}. `check` returns before an async body settles, so
+ * a rejection there would escape the counter and the suite would report success.
+ * @param {string} label - check name.
+ * @param {() => Promise<void>} run - assertions.
+ * @returns {Promise<void>} resolves once the check is recorded.
+ */
+async function checkAsync(label, run) {
+  try {
+    await run()
     console.log(`ok   ${label}`)
   } catch (error) {
     failures += 1
@@ -158,9 +195,12 @@ check('the page view renders every field and a save control', () => {
     assert(text.includes(label), `page was missing "${label}"`)
   }
   const aria = tree.props.filter((props) => typeof props['aria-label'] === 'string').map((props) => props['aria-label'])
-  // One control per FIELDS row plus the save control. Dropping a row (or
-  // rendering it without an aria-label) lowers this number.
-  assert(aria.length === 77, `expected 77 labelled controls, got ${aria.length}`)
+  // One labelled control per FIELDS row. Counting rows instead of hard-coding the
+  // current field total keeps this honest when a field is added: a row rendered
+  // without a control, or a control without a row, breaks the equality.
+  const rows = tree.props.filter((props) => props.className === 'dm-row')
+  assert(rows.length > 0, 'the page rendered no field rows')
+  assert(aria.length === rows.length, `expected ${rows.length} labelled controls, got ${aria.length}`)
   assert(new Set(aria).size === aria.length, 'every control has a distinct label')
   for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '压缩：跳过模型所需的最少节点数', '压缩摘要字符上限', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '按会话分配短期预算', '共享索引：其他会话节点上限', '冷启动：本会话节点上限', '成熟：本会话节点阈值', '冷启动：其他会话上限', '成熟：其他会话上限', '陈旧会话年龄（毫秒）', '每步召回/追溯次数', '提醒周期（步）', '每存储保留的块数', '启用节点过期清理（GC）', 'GC 试运行', 'GC 价值上限', 'GC 单次上限', '启用预算扩展', '扩展：邻居价值门槛', '扩展：邻居数量', '扩展：每步上限', '扩展：正文 token']) {
     assert(text.includes(label), `page was missing tiered label "${label}"`)
@@ -185,7 +225,7 @@ check('the memory view renders loaded state across all cards', () => {
     tiers: { short: 1, long: 0, archived: 0 },
     tierTokens: { short: 10, long: 0, archived: 0 },
     index: { lines: 1, tokens: 10, hidden: 0, text: 'Tiered memory index for session s1', regime: 'cold', externalCap: 20 },
-    budgets: { focusIds: 1, recallsThisWindow: 0, maxRecallsPerStep: 2, step: 1 },
+    budgets: { recallsThisWindow: 0, maxRecallsPerStep: 2, traceNodesThisWindow: 0, maxTraceNodesPerWindow: 8, step: 1 },
     nodes: [{
       id: 'n00001', tier: 'short', value: 2, importance: 2, pinned: true,
       abstract: 'decision body', title: '', tags: ['sqlite'], body: 'We chose SQLite',
@@ -281,6 +321,138 @@ check('a read-only deployment shows the notice and disables saving', () => {
   assert(text.includes('只读'), 'no read-only notice')
   const save = tree.props.find((props) => props.disabled === true && props['data-primary'] === true)
   assert(save !== undefined, 'the save control was not disabled')
+})
+
+check('clearing a numeric field never submits 0 to a field with a minimum above it', () => {
+  // `gcMaxPerRun` has `min: 1`; emptying it used to submit 0, which the Host
+  // clamped or refused, so the edit could never stick.
+  let ops = null
+  const form = {
+    state: { ...readyState, value: { ...readyState.value, gcMaxPerRun: 50 } },
+    mutate: async (sent) => { ops = sent; return true },
+  }
+  useStateOverrides = null
+  stateUpdates = []
+  useStateIndex = 0
+  recordingUpdates = true
+  try {
+    const tree = flatten(component({ view: 'page', form }))
+    const input = tree.props.find((props) => props['aria-label'] === 'GC 单次上限')
+    assert(input !== undefined, 'the GC max-per-run input was not rendered')
+    input.onChange({ target: { value: '' } })
+    // The draft keeps the field empty rather than storing a zero.
+    const draftWrite = stateUpdates.find((entry) => entry.value !== null && typeof entry.value === 'object')
+    assert(draftWrite !== undefined, 'clearing the input recorded no draft')
+    assert(draftWrite.value.gcMaxPerRun === '', `draft stored ${JSON.stringify(draftWrite.value.gcMaxPerRun)} instead of an empty string`)
+    // Saving with only that empty draft must not submit anything.
+    const save = tree.props.find((props) => props['data-primary'] === true)
+    assert(save.disabled === true, 'save stayed enabled with only an empty draft')
+  } finally {
+    recordingUpdates = false
+    stateUpdates = []
+  }
+})
+
+await checkAsync('the three host routes are called with the right method, query, and body', async () => {
+  const calls = []
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const state = {
+    ok: true,
+    session: { id: 's 1', shortId: 's 1', cwd: null },
+    settings: { distillMode: 'rules' },
+    totals: { nodes: 1, blocks: 0, pinned: 0, tokens: 1 },
+    tiers: { short: 1, long: 0, archived: 0 },
+    tierTokens: { short: 1, long: 0, archived: 0 },
+    index: { lines: 0, tokens: 0, hidden: 0, text: '', regime: 'cold', externalCap: 0 },
+    budgets: {},
+    nodes: [{
+      id: 'n00001', tier: 'short', value: 1, importance: 1, pinned: false,
+      abstract: 'a', title: '', tags: [], body: 'b', ageMs: 1, source: null,
+      bodyTruncated: false, inIndex: true, kind: 'fact', scope: 'session',
+      origin: 'own', external: false, accessCount: 1, missCount: 0, injectCount: 0,
+    }],
+    blocks: [],
+    maintenance: { counts: {}, pruneCandidates: [], orphans: [], protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [] },
+  }
+  const reply = (payload) => ({
+    status: 200,
+    json: async () => payload,
+  })
+  const previousFetch = globalThis.fetch
+  const previousConfirm = globalThis.window.confirm
+  globalThis.window.confirm = () => true
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options })
+    if (url.startsWith('/lazymemory/state')) return reply(state)
+    if (url.startsWith('/lazymemory/action')) return reply({ ok: true, text: 'pinned' })
+    if (url.startsWith('/lazymemory/gc')) return reply({ ok: true, removed: [] })
+    return reply({ ok: false, error: `unexpected ${url}` })
+  }
+  useStateOverrides = [0, state, null, false, 'n00001', false, null, null, false]
+  useStateIndex = 0
+  recordingUpdates = true
+  try {
+    const tree = flatten(view.component({ sessionId: 's 1' }))
+    const buttons = tree.props.filter((props) => typeof props.onClick === 'function')
+    assert(buttons.length > 0, 'the loaded view rendered no clickable controls')
+    // Drive every clickable control: the refresh, action, and GC paths all hang off
+    // them, which is the only way to reach the private fetch helpers.
+    for (const button of buttons) button.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const urls = calls.map((call) => call.url)
+    assert(urls.some((url) => url === '/lazymemory/state?sessionId=s%201'), `state route not called correctly: ${JSON.stringify(urls)}`)
+    assert(urls.some((url) => url === '/lazymemory/action?sessionId=s%201'), `action route not called correctly: ${JSON.stringify(urls)}`)
+    assert(urls.some((url) => url === '/lazymemory/gc?sessionId=s%201'), `gc route not called correctly: ${JSON.stringify(urls)}`)
+    const posts = calls.filter((call) => call.options?.method === 'POST')
+    for (const post of posts) {
+      assert(post.options.headers['content-type'] === 'application/json', `${post.url} was posted without a JSON content type`)
+      const parsed = JSON.parse(post.options.body)
+      assert(typeof parsed === 'object' && parsed !== null, `${post.url} posted a non-object body`)
+    }
+    // The GC body distinguishes preview from apply.
+    const gcBodies = calls.filter((call) => call.url.startsWith('/lazymemory/gc'))
+      .map((call) => JSON.parse(call.options.body))
+    assert(gcBodies.some((body) => body.apply === false), `no GC preview was sent: ${JSON.stringify(gcBodies)}`)
+    // An action POST must name a real action and the node it targets, not just be
+    // well-formed JSON: a renamed handler would otherwise slip through silently.
+    const actions = calls.filter((call) => call.url.startsWith('/lazymemory/action'))
+      .map((call) => JSON.parse(call.options.body))
+    assert(actions.length > 0, 'no action was sent')
+    // Assert against the host's own list rather than a copy of it, so adding an
+    // action cannot make this check stale.
+    const { UI_ACTIONS } = await import('../lib/ui-actions.js')
+    for (const body of actions) {
+      assert(UI_ACTIONS.includes(body.action), `action "${body.action}" is not one the host handles`)
+      assert(typeof body.id === 'string' && body.id !== '', `action "${body.action}" sent no node id`)
+    }
+    // The apply control only renders once a preview exists, so render a second time
+    // with one in place. useState order: locale, state, error, busy, selectedId,
+    // actionBusy, actionResult, gcPreview, gcBusy.
+    calls.length = 0
+    useStateOverrides = [0, state, null, false, null, false, null, {
+      enabled: true, dryRun: false, applied: false, text: '2 candidates',
+      candidates: [{ id: 'n00001' }, { id: 'n00002' }],
+    }, false]
+    useStateIndex = 0
+    const previewTree = flatten(view.component({ sessionId: 's 1' }))
+    const apply = previewTree.props.find((props) => typeof props.className === 'string'
+      && props.className.includes('lm-btn-danger') && typeof props.onClick === 'function')
+    assert(apply !== undefined, 'the GC apply control did not render for a live preview')
+    apply.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const applyBodies = calls.filter((call) => call.url.startsWith('/lazymemory/gc'))
+      .map((call) => JSON.parse(call.options.body))
+    assert(applyBodies.some((body) => body.apply === true), `no GC apply was sent: ${JSON.stringify(applyBodies)}`)
+  } finally {
+    globalThis.fetch = previousFetch
+    if (previousConfirm === undefined) delete globalThis.window.confirm
+    else globalThis.window.confirm = previousConfirm
+    recordingUpdates = false
+    stateUpdates = []
+    useStateOverrides = null
+    useStateIndex = 0
+  }
 })
 
 if (failures > 0) {

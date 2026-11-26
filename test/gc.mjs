@@ -144,4 +144,103 @@ await test('GC route previews by default and applies only with explicit opt-in',
   assert.equal(s2.getNode('n1'), undefined, 'explicit apply must delete')
 })
 
+await test('gcDryRun still wins over an explicit apply and says why', async () => {
+  const routes = {}
+  // gcEnabled + gcDryRun:true + {apply:true} is the trap: the route used to
+  // answer applied:false with "preview only", and the client reported success.
+  const s = store([node('n1')])
+  s.global.sessionSeen = seen
+  registerUIRoutes({
+    webServer: { register: (spec) => { routes[spec.path] = spec.handler; return () => {} } },
+    sessions: { list: () => [{ id: 's-old' }] },
+  }, {
+    config: () => ({ ...cfg }), storeFor: async () => s,
+    gateState: () => ({}), directoryOf: () => '',
+  })
+  const res = () => ({ status: 0, body: '', writeHead(s) { this.status = s }, end(b) { this.body = b ?? '' } })
+  const post = (body) => {
+    const response = res()
+    const chunks = [JSON.stringify(body)]
+    return routes['/lazymemory/gc']({
+      method: 'POST', url: '/lazymemory/gc?sessionId=s-old',
+      [Symbol.asyncIterator]() {
+        let i = 0
+        return { next: async () => i < chunks.length ? { value: chunks[i++], done: false } : { done: true } }
+      },
+    }, response).then(() => response)
+  }
+  const response = await post({ apply: true })
+  const body = JSON.parse(response.body)
+  assert.equal(body.applied, false, 'dry run must never delete')
+  assert.equal(body.dryRun, true)
+  assert.equal(s.getNode('n1') !== undefined, true, 'node must survive a dry run')
+  assert.match(body.text, /gcDryRun/)
+  assert.equal(body.candidates.length, 1)
+  assert.equal(body.candidates[0].value, 0, 'candidates expose the effective value, not raw importance')
+})
+
+await test('the GC route only expires nodes the acting session can see', async () => {
+  // Regression: the route planned over store.listNodes() with no visibility
+  // filter, so session A could preview and delete session B's stale archived
+  // nodes in a shared store even though its own panel never showed them.
+  const routes = {}
+  const mine = node('n1', { sessionId: 's-old', spaceId: 'ws:d:/work/mine' })
+  const theirs = node('n2', { sessionId: 's-other', spaceId: 'ws:d:/work/other' })
+  const s = store([mine, theirs])
+  s.global.sessionSeen = { ...seen, 's-other': OLD }
+  registerUIRoutes({
+    webServer: { register: (spec) => { routes[spec.path] = spec.handler; return () => {} } },
+    sessions: { list: () => [{ id: 's-old' }] },
+  }, {
+    // workspace scope, so spaceIdFor derives `ws:<cwd>` and the two nodes above
+    // really do belong to different spaces.
+    config: () => ({ ...cfg, gcDryRun: false, memoryScope: 'workspace' }),
+    storeFor: async () => s,
+    gateState: () => ({}), directoryOf: () => 'D:\\work\\mine',
+  })
+  const res = () => ({ status: 0, body: '', writeHead(s2) { this.status = s2 }, end(b) { this.body = b ?? '' } })
+  const post = (body) => {
+    const response = res()
+    const chunks = [JSON.stringify(body)]
+    return routes['/lazymemory/gc']({
+      method: 'POST', url: '/lazymemory/gc?sessionId=s-old',
+      [Symbol.asyncIterator]() {
+        let i = 0
+        return { next: async () => i < chunks.length ? { value: chunks[i++], done: false } : { done: true } }
+      },
+    }, response).then(() => response)
+  }
+  const preview = JSON.parse((await post({})).body)
+  assert.deepEqual(preview.candidates.map(c => c.id), ['n1'], 'only the visible node is a candidate')
+  const applied = JSON.parse((await post({ apply: true })).body)
+  assert.equal(applied.applied, true)
+  assert.equal(s.getNode('n1'), undefined, 'the visible node is deleted')
+  assert.equal(s.getNode('n2') !== undefined, true, "another space's node must survive")
+})
+
+await test('planExpiry prices activation against the full population, not a filtered subset', async () => {
+  // A caller that pre-filters by visibility must still get the same effective
+  // importance the panel shows. Here the subject looks like a value-0 node on
+  // its own, but a node outside the caller's visible subset references it, which
+  // raises its mechanical floor to 1 — so it must NOT be eligible at
+  // gcMaxImportance:0. Pricing against the subset alone would wrongly expire it.
+  const subject = node('n1')
+  const referrer = node('x1', { sessionId: 's-other', spaceId: 'ws:other', links: { related: 'n1' } })
+  const population = [subject, referrer]
+  const cfgOn = { ...cfg, gcDryRun: false, gcMaxImportance: 0 }
+
+  const subsetOnly = planExpiry({
+    nodes: [subject], store: store(population), sessionSeen: seen, now: NOW, config: cfgOn,
+  })
+  assert.deepEqual(subsetOnly.planned.map(n => n.id), ['n1'],
+    'pricing against the subset alone hides the incoming reference')
+
+  const withPopulation = planExpiry({
+    nodes: [subject], allNodes: population, store: store(population),
+    sessionSeen: seen, now: NOW, config: cfgOn,
+  })
+  assert.deepEqual(withPopulation.planned.map(n => n.id), [],
+    'the incoming reference raises the floor above gcMaxImportance')
+})
+
 console.log(`${passed} GC checks passed`)

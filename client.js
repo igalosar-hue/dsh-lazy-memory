@@ -103,20 +103,12 @@ const TEXT = {
     reminderMaxPerWindowHint: 'Maximum reminders in one sliding step window.',
     budgetWindowSteps: 'Budget window steps',
     budgetWindowStepsHint: 'Length of the sliding window for lookup budgets; independent of turn length.',
-    lookupGateEnabled: 'Enable lookup limits',
-    lookupGateEnabledHint: 'Only focus-set ids can be recalled; traces are charged per visited node.',
-    focusShortMax: 'Focus set: short nodes',
-    focusShortMaxHint: 'Top short nodes addressable in a step.',
-    focusMatchMax: 'Focus set: long matches',
-    focusMatchMaxHint: 'Long-tier keyword matches added to the step focus set.',
     maxRecallsPerStep: 'Recall/trace calls per step',
     maxRecallsPerStepHint: 'Hard cap on lookup calls per step.',
     maxTraceNodesPerWindow: 'Trace nodes per window',
     maxTraceNodesPerWindowHint: 'Total nodes a trace may visit in one sliding step window (needs 8 for a desire-3 trace).',
     maxBodyTokensPerStep: 'Body tokens per step',
     maxBodyTokensPerStepHint: 'Hard cap on memory body text loaded in one step.',
-    overrideBudgetPerWindow: 'Out-of-focus overrides per window',
-    overrideBudgetPerWindowHint: 'Explicit overrides allowed per sliding step window; each is logged.',
     softCompaction: 'Use memory-native compaction',
     softCompactionHint: 'Temporarily replaces compaction-basic\'s summary step: no extra model call, restored automatically when disabled.',
     compactStoreRegion: 'Remember discarded regions',
@@ -190,6 +182,7 @@ const TEXT = {
     unavailable: 'This entry has no settings form yet. Enable the plugin first.',
     readOnly: 'This deployment stores settings read-only.',
     saved: 'Saved.',
+    savedSkipped: 'Saved. {count} empty field(s) were left unchanged; use Reset to restore a default.',
     refused: 'The Host refused the change; your edits were kept.',
     failed: 'The change could not be sent: {reason}',
     summaryOn: 'Distils every finished turn and injects the active set into the next step.',
@@ -208,7 +201,7 @@ const TEXT = {
     viewRegimeSteady: 'steady',
     viewRegimeMature: 'mature',
     viewRegimeLine: 'workspace share: {regime} · cap {cap}',
-    viewBudgets: 'focus {focus} ids · recalls {recalls}/{max} in window · step {step}',
+    viewBudgets: 'trace {trace}/{traceMax} nodes in window · recalls {recalls}/{max} · step {step}',
     viewTable: 'Memory nodes',
     viewColId: 'ID',
     viewColTier: 'Tier',
@@ -241,6 +234,7 @@ const TEXT = {
     viewGCApply: 'Delete {count} nodes',
     viewGCConfirm: 'Delete the expired nodes above? This cannot be undone.',
     viewGCDone: 'Expiry applied: {count} node(s) deleted.',
+    viewGCNotApplied: 'Nothing was deleted: {reason}',
     viewActions: 'Actions',
     viewActionPin: 'Pin',
     viewActionGlobalize: 'Make global',
@@ -379,20 +373,12 @@ const TEXT = {
     reminderMaxPerWindowHint: '一个滑动步数窗口内最多提醒次数。',
     budgetWindowSteps: '预算窗口步数',
     budgetWindowStepsHint: '查找预算滑动窗口的长度，与 turn 长度无关。',
-    lookupGateEnabled: '启用查找限制',
-    lookupGateEnabledHint: '只能召回焦点集内的 id；追溯按访问节点计费。',
-    focusShortMax: '焦点集：短期节点',
-    focusShortMaxHint: '一步内可召回的顶层短期节点数。',
-    focusMatchMax: '焦点集：长期匹配',
-    focusMatchMaxHint: '加入焦点集的长期关键词匹配数。',
     maxRecallsPerStep: '每步召回/追溯次数',
     maxRecallsPerStepHint: '每步查找调用的硬上限。',
     maxTraceNodesPerWindow: '每窗口追溯节点数',
     maxTraceNodesPerWindowHint: '一个滑动步数窗口内追溯可访问的总节点数（8 才能运行 desire 3 的追溯）。',
     maxBodyTokensPerStep: '每步正文 token 上限',
     maxBodyTokensPerStepHint: '一步内可加载记忆正文的硬上限。',
-    overrideBudgetPerWindow: '每窗口越界覆盖次数',
-    overrideBudgetPerWindowHint: '每个滑动步数窗口允许的显式越界召回，每次都会记录。',
     softCompaction: '使用记忆原生压缩',
     softCompactionHint: '临时替换 compaction-basic 的摘要步骤：不额外调用模型，禁用后自动恢复。',
     compactStoreRegion: '记住被丢弃的区段',
@@ -466,6 +452,7 @@ const TEXT = {
     unavailable: '该入口还没有设置表单，请先启用插件。',
     readOnly: '该部署以只读方式保存设置。',
     saved: '已保存。',
+    savedSkipped: '已保存。{count} 个空字段保持不变；如需恢复默认值请使用“重置”。',
     refused: '宿主拒绝了这次修改，你的改动仍保留着。',
     failed: '修改未能送达：{reason}',
     summaryOn: '每个 turn 结束后蒸馏，并把在用集合注入下一步。',
@@ -484,7 +471,7 @@ const TEXT = {
     viewRegimeSteady: '稳定',
     viewRegimeMature: '成熟',
     viewRegimeLine: '工作区共享：{regime} · 上限 {cap}',
-    viewBudgets: '焦点 {focus} 个 · 本窗口召回 {recalls}/{max} · 步 {step}',
+    viewBudgets: '本窗口追溯 {trace}/{traceMax} 节点 · 召回 {recalls}/{max} · 步 {step}',
     viewTable: '记忆节点',
     viewColId: 'ID',
     viewColTier: '层',
@@ -517,6 +504,7 @@ const TEXT = {
     viewGCApply: '删除 {count} 个节点',
     viewGCConfirm: '删除上方过期节点？此操作无法撤销。',
     viewGCDone: '过期清理完成：已删除 {count} 个节点。',
+    viewGCNotApplied: '未删除任何节点：{reason}',
     viewActions: '操作',
     viewActionPin: '固定',
     viewActionGlobalize: '设为全局',
@@ -634,13 +622,9 @@ const FIELDS = [
   { group: 'groupGate', key: 'reminderMaxTokens', kind: 'number' },
   { group: 'groupGate', key: 'reminderMaxPerWindow', kind: 'number' },
   { group: 'groupGate', key: 'budgetWindowSteps', kind: 'number' },
-  { group: 'groupGate', key: 'lookupGateEnabled', kind: 'boolean' },
-  { group: 'groupGate', key: 'focusShortMax', kind: 'number' },
-  { group: 'groupGate', key: 'focusMatchMax', kind: 'number' },
   { group: 'groupGate', key: 'maxRecallsPerStep', kind: 'number' },
   { group: 'groupGate', key: 'maxTraceNodesPerWindow', kind: 'number' },
   { group: 'groupGate', key: 'maxBodyTokensPerStep', kind: 'number' },
-  { group: 'groupGate', key: 'overrideBudgetPerWindow', kind: 'number' },
   { group: 'groupGate', key: 'gcEnabled', kind: 'boolean' },
   { group: 'groupGate', key: 'gcDryRun', kind: 'boolean' },
   { group: 'groupGate', key: 'gcUnseenMs', kind: 'number' },
@@ -717,7 +701,6 @@ const VIEW_CSS = `
 .lm-block-scope-global { background: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
 .lm-block-global { position: relative; }
 .lm-global-glyph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; pointer-events: none; text-shadow: 0 0 2px var(--dsw-alias-bg-base); }
-.lm-card-top, .lm-card-abstract, .lm-card-foot { display: none; }
 .lm-more { font-size: 11px; color: var(--dsw-alias-label-tertiary); padding: 4px 2px; }
 .lm-pill { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); }
 .lm-pill-short { color: var(--dsw-alias-brand-primary); }
@@ -833,11 +816,22 @@ function pageElement(React, t, form) {
     }
   }
 
+  // An emptied numeric input is a draft with no value. It must not be submitted as
+  // `0` (below the schema minimum) and it is not an `unset` either — that is what
+  // Reset is for — so it is skipped and the field keeps its stored value.
+  const pending = draftKeys.filter((key) => drafts[key] !== '')
+  const emptied = draftKeys.length - pending.length
+
   const save = () => submit(
-    draftKeys.map((key) => ({ op: 'set', path: [key], value: drafts[key] })),
+    pending.map((key) => ({ op: 'set', path: [key], value: drafts[key] })),
     () => {
       setDrafts({})
-      setNotice({ tone: 'ok', text: t('saved') })
+      setNotice({
+        tone: 'ok',
+        text: emptied > 0
+          ? t('savedSkipped', { count: emptied })
+          : t('saved'),
+      })
     },
   )
 
@@ -876,7 +870,10 @@ function pageElement(React, t, form) {
         ...(field.max === undefined ? {} : { max: field.max }),
         onChange: (event) => {
           const raw = event.target.value
-          if (raw === '') edit(0)
+          // An emptied input stays empty in the draft. Mapping it to 0 submitted a
+          // value below every `minimum` in the schema, so the Host clamped or
+          // refused it and the edit could never stick. `save` skips empty drafts.
+          if (raw === '') edit('')
           else if (Number.isFinite(Number(raw))) edit(Number(raw))
         },
       })
@@ -942,7 +939,7 @@ function pageElement(React, t, form) {
           React.createElement('button', {
             type: 'button',
             'data-primary': true,
-            disabled: disabled || draftKeys.length === 0,
+            disabled: disabled || pending.length === 0,
             onClick: () => { void save() },
           }, t('save')),
           React.createElement('button', {
@@ -1082,7 +1079,8 @@ function OverviewCard({ t, state }) {
       cap: state.index?.externalCap ?? 0,
     })),
     h('div', { className: 'lm-hint' }, t('viewBudgets', {
-      focus: state.budgets?.focusIds ?? 0,
+      trace: state.budgets?.traceNodesThisWindow ?? 0,
+      traceMax: state.budgets?.maxTraceNodesPerWindow ?? 0,
       recalls: state.budgets?.recallsThisWindow ?? 0,
       max: state.budgets?.maxRecallsPerStep ?? 0,
       step: state.budgets?.step ?? 0,
@@ -1178,7 +1176,9 @@ function NodesTable({ t, state, selectedId, onSelect }) {
       role: 'button',
       title: tooltipOf(node),
       'aria-label': tooltipOf(node),
-      'aria-selected': node.id === selectedId,
+      // `aria-selected` is only valid on roles that support selection (option, row,
+      // tab). This square is `role="button"`, whose pressed state is `aria-pressed`.
+      'aria-pressed': node.id === selectedId,
       onClick: () => onSelect(node.id),
       onKeyDown: (event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -1316,7 +1316,10 @@ function MaintenanceCard({
               type: 'button', className: 'lm-btn', disabled: busy || gcBusy,
               onClick: onGCPreview,
             }, t('viewGCPreview')),
-            gcPreview !== null && gcPreview.candidates?.length > 0 && gcPreview.enabled && !gcPreview.applied
+            // Deleting needs BOTH opt-ins. Offering the button while gcDryRun is
+            // on produced a click that silently changed nothing.
+            gcPreview !== null && gcPreview.candidates?.length > 0 && gcPreview.enabled
+              && gcPreview.dryRun === false && !gcPreview.applied
               ? h('button', {
                 type: 'button', className: 'lm-btn lm-btn-danger', disabled: busy || gcBusy,
                 onClick: onGCApply,
@@ -1326,7 +1329,7 @@ function MaintenanceCard({
             h('div', { className: 'lm-hint' }, gcPreview.text),
             (gcPreview.candidates ?? []).map((candidate, index) => h('div', {
               key: `${candidate.id}-${index}`, className: 'lm-maint-item',
-            }, `${candidate.id} · ${candidate.sessionId} · ${candidate.tier} · value ${candidate.importance}`)))),
+            }, `${candidate.id} · ${candidate.sessionId} · ${candidate.tier} · value ${candidate.value ?? candidate.importance}`)))),
     h('div', { className: 'lm-hint' }, t('viewMaintenanceHint')))
 }
 
@@ -1393,6 +1396,13 @@ function MemoryView(props) {
     setGCBusy(true)
     postMemoryGC(sessionId, true)
       .then((result) => {
+        // Trust `applied`, not the HTTP status: a dry-run store answers 200
+        // with applied:false, and reporting that as success hid the no-op.
+        if (result?.applied !== true) {
+          setGCPreview(result)
+          setActionResult({ ok: false, text: t('viewGCNotApplied', { reason: result?.text ?? '' }) })
+          return
+        }
         setGCPreview(null)
         setActionResult({ ok: true, text: t('viewGCDone', { count: (result.deleted ?? []).length }) })
         setSelectedId(null)

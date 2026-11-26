@@ -51,10 +51,12 @@ export const Config = z.object({
   keepBlocks: z.number().default(200).volatile()
     .description('How many non-active blocks to keep before pruning the oldest.'),
   storageBackend: z.string().default('')
-    .description('Storage backend for the record store. Empty prefers `json`, then the first registered backend.'),
+    .description('Force the home record store backend: `sqlite` (default) or `json`. Empty auto-selects. '
+      + 'Forcing `json` makes an existing SQLite store invisible, so switch back to see it again.'),
   memoryScope: z.union([z.const('home'), z.const('workspace')]).default('home')
     .description('Where the store lives: the profile storage service (`home`) or a folder inside each '
-      + "session's working directory (`workspace`). Changing it reloads the row's effect."),
+      + "session's working directory (`workspace`). Sharing is the same in both: sessions in one folder "
+      + 'share memory. Changing it reloads the row\'s effect.'),
   memoryDir: z.string().default('.dsh-memory')
     .description('Folder used by `workspace` scope. A relative path joins the session working directory.'),
   workspaceMigrate: z.boolean().default(true)
@@ -72,13 +74,17 @@ export const Config = z.object({
   sourceMaxChars: z.number().default(8000).volatile()
     .description('Maximum characters returned by one source-range read.'),
   chainDepth: z.number().default(3).volatile()
-    .description('Hops of links advertised in a trace result.'),
-  searchLimit: z.number().default(8).volatile()
-    .description('Maximum number of keyword-search results.'),
+    .description('Deprecated and ignored: link ids are always listed in full, bounded by characters.'),
+  searchLimit: z.number().default(5).volatile()
+    .description('Maximum keyword-search results; search is the fallback, so this stays small.'),
   tagMinLength: z.number().default(3).volatile()
     .description('Shortest keyword kept by the local tag tokenizer.'),
   autoLinkTurns: z.boolean().default(true).volatile()
     .description('Link consecutive episode nodes into a prev/next chain.'),
+  autoRelatedLinks: z.boolean().default(true).volatile()
+    .description('Link new nodes to recent nodes that share tags, giving traversal real branches.'),
+  relatedLinksMax: z.number().default(3).volatile()
+    .description('Maximum related edges written per node, to bound graph fan-out.'),
   batchStrategy: z.const('step').default('step').volatile()
     .description('Step batching is the only strategy: each turn splits into consecutive step groups.'),
   batchMaxPerTurn: z.number().default(8).volatile()
@@ -168,7 +174,7 @@ export const Config = z.object({
   tieringEnabled: z.boolean().default(true).volatile()
     .description('Run the deterministic tier/activation/reminder gate.'),
   memorySpaceId: z.string().default('')
-    .description('Stable name for home-scope memory so it survives a machine move. Empty uses the session id.'),
+    .description('Explicit shared-space name. Empty shares memory per working folder, so sessions in the same directory see each other.'),
   activationDecay: z.number().default(0.15).volatile()
     .description('How quickly unaccessed memory cools: higher means faster decay.'),
   shortMaxNodes: z.number().default(8).volatile()
@@ -178,7 +184,8 @@ export const Config = z.object({
   shortMinNodes: z.number().default(1).volatile()
     .description('Minimum short-tier nodes always retained.'),
   shortBudgetPerOwner: z.boolean().default(true).volatile()
-    .description('Budget short-tier nodes per owning session so shared spaces cannot demote a neighbour.'),
+    .description('Budget short-tier nodes per owning session so shared spaces cannot demote a neighbour. '
+      + 'Permanent nodes join the running session\'s budget rather than getting one of their own.'),
   indexExternalMaxNodes: z.number().default(4).volatile()
     .description('Maximum other-session nodes reserved in each session\'s index.'),
   indexExternalMaxRatio: z.number().default(0.15).volatile()
@@ -217,20 +224,12 @@ export const Config = z.object({
     .description('Maximum reminders within the sliding step window.'),
   budgetWindowSteps: z.number().default(8).volatile()
     .description('Length of the sliding step window for lookup and reminder budgets; independent of turn length.'),
-  lookupGateEnabled: z.boolean().default(true).volatile()
-    .description('Enforce the focus set and lookup frequency budget on recall/trace.'),
-  focusShortMax: z.number().default(8).volatile()
-    .description('Top short-tier nodes addressable by recall in a step.'),
-  focusMatchMax: z.number().default(4).volatile()
-    .description('Long-tier keyword matches added to the step focus set.'),
   maxRecallsPerStep: z.number().default(2).volatile()
     .description('Maximum recall/trace calls per step.'),
   maxTraceNodesPerWindow: z.number().default(8).volatile()
     .description('Maximum nodes a trace may visit within the sliding step window (charged per visited node). Must be at least 8 for a desire-3 trace to run.'),
   maxBodyTokensPerStep: z.number().default(1500).volatile()
     .description('Maximum body tokens a model may load in one step.'),
-  overrideBudgetPerWindow: z.number().default(2).volatile()
-    .description('Out-of-focus recalls allowed within the sliding step window with an explicit reason.'),
   extensionEnabled: z.boolean().default(false).volatile()
     .description('Allow explicit, hard-capped budget extensions when a node has high-value unvisited neighbours.'),
   extensionMinNeighborValue: z.number().min(0).max(3).step(1).default(2).volatile()

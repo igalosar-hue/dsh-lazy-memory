@@ -123,6 +123,19 @@ The first folder store copies the home store's permanent memories once
 are not copied. Both locations share the same document shape, so a file can be
 moved between them by hand.
 
+`memoryScope` decides where the store lives; it does not decide visibility.
+Every node carries a portable `spaceId`, and the space is the session's working
+folder (`ws:<normalized cwd>`) unless `memorySpaceId` names one explicitly
+(`home:<name>`). That ordering is the same in both scopes, so sessions opened in
+one directory share memory under the default `home` scope exactly as they do
+under `workspace`; switching scopes relocates the file without changing what a
+session can see. A session with no known folder falls back to `session:<id>`,
+which is what every session used to get — that fallback was the default, so
+cross-session sharing was unreachable and the reserved external index slot could
+never select anything. Nodes already stored under `session:<id>` remain visible
+to their owning session (`visibleInSpace`) rather than being dropped on upgrade;
+`/lazymemory adopt` re-tags a whole document into the current space.
+
 ## Tiered memory
 
 The injected context is an index: one bounded
@@ -177,7 +190,9 @@ short-to-long path. Importance does not protect a node from it; only
 importance, age, activation, misses), which moves a long node to `archived` by
 writing its body to the archive file and leaving a marker in the row. Archiving
 is staging, not deletion. Demoted nodes keep their bodies and index lines, and
-recall can re-activate them.
+recall can re-activate them. Restoring refuses when the archive file no longer
+holds the body: the node stays archived instead of coming back as an indexed row
+whose body is the marker.
 
 Compaction proper is separate from tiering: the built-in `compaction-basic`
 compacts the raw session log, untouched. Soft compaction (`softCompaction`,
