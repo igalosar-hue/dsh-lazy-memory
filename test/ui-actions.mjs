@@ -59,7 +59,7 @@ function mockStore() {
 }
 
 await test('action whitelist is stable', () => {
-  assert.deepEqual([...UI_ACTIONS], ['pin', 'unpin', 'swap', 'promote', 'forget'])
+  assert.deepEqual([...UI_ACTIONS], ['pin', 'unpin', 'swap', 'promote', 'forget', 'globalize', 'localize'])
 })
 
 await test('pin/unpin toggles only visible nodes', async () => {
@@ -109,6 +109,30 @@ await test('forget validates kind and scope before deleting', async () => {
   await assert.rejects(() => applyUIAction({
     store, action: 'forget', id: 'b1', kind: 'unknown', spaceId: 'ws:/work/a', sessionId: 's1',
   }), /unknown forget kind/)
+})
+
+await test('globalize/localize toggles scope reversibly and honors visibility', async () => {
+  const store = mockStore()
+  const before = store.getNode('n1')
+  const globalized = await applyUIAction({ store, action: 'globalize', id: 'n1', spaceId: 'ws:/work/a', sessionId: 's1' })
+  assert.equal(globalized.ok, true)
+  assert.equal(store.getNode('n1').scope, 'permanent')
+  assert.match(globalized.text, /every session and workspace/)
+  assert.match(globalized.text, /session s1/)
+  // Provenance is preserved, so localizing returns the node to its original space.
+  assert.equal(store.getNode('n1').spaceId, before.spaceId)
+  assert.equal(store.getNode('n1').sessionId, before.sessionId)
+  const localized = await applyUIAction({ store, action: 'localize', id: 'n1', spaceId: 'ws:/work/a', sessionId: 's1' })
+  assert.equal(localized.ok, true)
+  assert.equal(store.getNode('n1').scope, 'session')
+  assert.match(localized.text, /session-scoped/)
+  // A node from another space cannot be made global from here.
+  await assert.rejects(() => applyUIAction({
+    store, action: 'globalize', id: 'n2', spaceId: 'ws:/work/a', sessionId: 's1',
+  }), /out-of-scope/)
+  // Global nodes can still be localized after being made global elsewhere.
+  await applyUIAction({ store, action: 'localize', id: 'g1', spaceId: 'ws:/work/a', sessionId: 's1' })
+  assert.equal(store.getNode('g1').scope, 'session')
 })
 
 await test('action route requires POST and a live session', async () => {

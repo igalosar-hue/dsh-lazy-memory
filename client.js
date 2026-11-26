@@ -243,6 +243,9 @@ const TEXT = {
     viewGCDone: 'Expiry applied: {count} node(s) deleted.',
     viewActions: 'Actions',
     viewActionPin: 'Pin',
+    viewActionGlobalize: 'Make global',
+    viewActionLocalize: 'Make session-only',
+    viewActionGlobalHint: 'Global = permanent scope: visible and injectable in every session and workspace, exempt from expiry.',
     viewActionUnpin: 'Unpin',
     viewActionForget: 'Delete',
     viewActionConfirm: 'Delete {id}? This cannot be undone.',
@@ -262,6 +265,10 @@ const TEXT = {
     viewFilterScope: 'Filter by scope',
     viewFilterTier: 'Filter by tier',
     viewSort: 'Sort nodes',
+    viewColorBy: 'Color blocks by',
+    viewColorValue: 'Value',
+    viewColorTier: 'Tier',
+    viewColorScope: 'Scope',
     viewFilterAll: 'All',
     viewSortValue: 'Value',
     viewSortAge: 'Newest',
@@ -510,6 +517,9 @@ const TEXT = {
     viewGCDone: '过期清理完成：已删除 {count} 个节点。',
     viewActions: '操作',
     viewActionPin: '固定',
+    viewActionGlobalize: '设为全局',
+    viewActionLocalize: '恢复会话级',
+    viewActionGlobalHint: '全局＝永久作用域：对所有会话和工作区可见并可注入，且不受过期清理影响。',
     viewActionUnpin: '取消固定',
     viewActionForget: '删除',
     viewActionConfirm: '删除 {id}？此操作无法撤销。',
@@ -529,6 +539,10 @@ const TEXT = {
     viewFilterScope: '按作用域筛选',
     viewFilterTier: '按层级筛选',
     viewSort: '节点排序',
+    viewColorBy: '方块着色依据',
+    viewColorValue: '价值',
+    viewColorTier: '层级',
+    viewColorScope: '作用域',
     viewFilterAll: '全部',
     viewSortValue: '价值',
     viewSortAge: '最新',
@@ -682,15 +696,25 @@ const VIEW_CSS = `
 .lm-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .lm-filters input, .lm-filters select { font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
 .lm-filters input { flex: 1 1 140px; min-width: 100px; }
-.lm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; max-height: 46vh; overflow: auto; padding: 2px; }
-.lm-card-node { cursor: pointer; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); font-size: 12px; }
+.lm-grid { display: grid; grid-auto-flow: column; grid-auto-columns: 158px; gap: 6px; height: 112px; overflow-x: auto; overflow-y: hidden; padding: 2px 2px 6px; align-items: stretch; }
+.lm-card-node { cursor: pointer; display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 6px 8px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); border-left-width: 4px; background: var(--dsw-alias-bg-base); font-size: 12px; overflow: hidden; }
 .lm-card-node:hover { border-color: var(--dsw-alias-brand-primary); }
 .lm-card-node:focus-visible { outline: 1px solid var(--dsw-alias-brand-primary); outline-offset: -1px; }
 .lm-card-node-selected { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-layer-2); }
+.lm-block-value-0 { border-left-color: var(--dsw-alias-label-tertiary); }
+.lm-block-value-1 { border-left-color: var(--dsw-alias-brand-primary); }
+.lm-block-value-2 { border-left-color: var(--dsw-alias-state-warn-primary); }
+.lm-block-value-3 { border-left-color: var(--dsw-alias-state-error-primary, var(--dsw-alias-state-warn-primary)); }
+.lm-block-tier-short { background: var(--dsw-alias-bg-base); }
+.lm-block-tier-long { background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); }
+.lm-block-tier-archived { background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base)); opacity: 0.75; }
+.lm-block-scope-own { border-left-color: var(--dsw-alias-brand-primary); }
+.lm-block-scope-workspace { border-left-color: var(--dsw-alias-state-warn-primary); }
+.lm-block-scope-global { border-left-color: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
 .lm-card-top { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .lm-card-id { font-family: monospace; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
-.lm-card-abstract { font-size: 12px; line-height: 1.35; max-height: 3.2em; overflow: hidden; }
-.lm-card-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
+.lm-card-abstract { font-size: 11px; line-height: 1.3; max-height: 2.6em; overflow: hidden; }
+.lm-card-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 10px; color: var(--dsw-alias-label-secondary); }
 .lm-more { font-size: 11px; color: var(--dsw-alias-label-tertiary); padding: 4px 2px; }
 .lm-pill { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); }
 .lm-pill-short { color: var(--dsw-alias-brand-primary); }
@@ -1074,7 +1098,8 @@ function NodesTable({ t, state, selectedId, onSelect }) {
   const [scope, setScope] = React.useState('all')
   const [tier, setTier] = React.useState('all')
   const [sort, setSort] = React.useState('value')
-  const [limit, setLimit] = React.useState(60)
+  const [colorBy, setColorBy] = React.useState('value')
+  const [limit, setLimit] = React.useState(120)
 
   const q = query.trim().toLowerCase()
   const filtered = all.filter(node => {
@@ -1092,6 +1117,27 @@ function NodesTable({ t, state, selectedId, onSelect }) {
     return (b.value ?? 0) - (a.value ?? 0)
   })
   const shown = sorted.slice(0, limit)
+
+  const tooltipOf = (node) => {
+    const origin = node.origin ?? 'own'
+    const parts = [
+      `${node.id} · ${node.kind}`,
+      `${t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`)} · ${t(`viewScope${origin.charAt(0).toUpperCase()}${origin.slice(1)}`)}`,
+      t('viewCardValue', { value: node.value ?? 0 }),
+      t('viewDetailMetrics', { value: node.value ?? 0, imp: node.importance ?? 0, pin: node.pinned ? t('viewPinned') : t('viewUnpinned') }),
+      t('viewDetailSignals', { access: node.accessCount ?? 0, miss: node.missCount ?? 0, inject: node.injectCount ?? 0 }),
+      formatAge(node.ageMs, t),
+      (node.abstract || node.title || (node.body ?? '')).slice(0, 200),
+    ]
+    if ((node.tags ?? []).length > 0) parts.push((node.tags ?? []).join(', '))
+    if (node.external) parts.push(t('viewExternal'))
+    return parts.join('\n')
+  }
+  const colorClassOf = (node) => {
+    if (colorBy === 'tier') return `lm-block-tier-${node.tier}`
+    if (colorBy === 'scope') return `lm-block-scope-${node.origin ?? 'own'}`
+    return `lm-block-value-${node.value ?? 0}`
+  }
 
   if (all.length === 0) return h('p', { className: 'lm-empty' }, t('viewEmpty'))
   const options = (current, values, labelOf) => values.map(option => h('option', {
@@ -1116,6 +1162,10 @@ function NodesTable({ t, state, selectedId, onSelect }) {
         value: sort, 'aria-label': t('viewSort'),
         onChange: (event) => setSort(event.target.value),
       }, options(sort, ['value', 'age', 'access', 'id'], v => t(`viewSort${v.charAt(0).toUpperCase()}${v.slice(1)}`))),
+      h('select', {
+        value: colorBy, 'aria-label': t('viewColorBy'),
+        onChange: (event) => setColorBy(event.target.value),
+      }, options(colorBy, ['value', 'tier', 'scope'], v => t(`viewColor${v.charAt(0).toUpperCase()}${v.slice(1)}`))),
       h('span', { className: 'lm-hint' }, t('viewShown', { shown: shown.length, total: all.length }))),
     h('div', { className: 'lm-grid' }, shown.map(node => {
       const selected = node.id === selectedId
@@ -1135,9 +1185,11 @@ function NodesTable({ t, state, selectedId, onSelect }) {
         tags.length > 3 ? h('span', { className: 'lm-tag' }, `+${tags.length - 3}`) : null)
       return h('div', {
         key: node.id,
-        className: `lm-card-node${selected ? ' lm-card-node-selected' : ''}`,
+        className: `lm-card-node ${colorClassOf(node)}${selected ? ' lm-card-node-selected' : ''}`,
         tabIndex: 0,
         role: 'button',
+        title: tooltipOf(node),
+        'aria-label': tooltipOf(node),
         'aria-selected': selected,
         onClick: () => onSelect(node.id),
         onKeyDown: (event) => {
@@ -1189,6 +1241,11 @@ function DetailCard({ t, node, sessionId, onAction, actionBusy }) {
         type: 'button', className: 'lm-btn', disabled: actionBusy,
         onClick: () => onAction(node.pinned ? 'unpin' : 'pin', node.id),
       }, node.pinned ? t('viewActionUnpin') : t('viewActionPin')),
+      h('button', {
+        type: 'button', className: 'lm-btn', disabled: actionBusy,
+        title: t('viewActionGlobalHint'),
+        onClick: () => onAction(node.scope === 'permanent' ? 'localize' : 'globalize', node.id),
+      }, node.scope === 'permanent' ? t('viewActionLocalize') : t('viewActionGlobalize')),
       h('button', {
         type: 'button', className: 'lm-btn lm-btn-danger', disabled: actionBusy,
         onClick: () => {

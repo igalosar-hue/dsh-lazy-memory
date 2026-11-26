@@ -213,9 +213,13 @@ check('the memory view renders loaded state across all cards', () => {
     // Labels live both in children (text) and in element props (placeholder,
     // aria-label); search both so filter controls are covered.
     const text = tree.text.join(' ') + ' ' + JSON.stringify(tree.props)
-    for (const label of ['概览', '维护检查', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite', '作用域', '本会话', '访问 3', '冷启动', '工作区共享', '审计报告', '操作', '固定', '删除', '按 ID、文本或标签筛选', '全部', '价值', '最新', '显示 1 / 1', '重新审计', '可清理候选 (1)', '孤立节点 (1)', '过期清理（GC）', '预览过期节点']) {
+    for (const label of ['概览', '维护检查', '记忆节点', '节点详情', 'L0 索引', 'decision body', 'We chose SQLite', '作用域', '本会话', '访问 3', '冷启动', '工作区共享', '审计报告', '操作', '固定', '删除', '按 ID、文本或标签筛选', '全部', '价值', '最新', '显示 1 / 1', '重新审计', '可清理候选 (1)', '孤立节点 (1)', '过期清理（GC）', '预览过期节点', '方块着色依据', '层级', '作用域', '设为全局']) {
       assert(text.includes(label), `loaded memory view was missing "${label}"`)
     }
+    // The node block exposes quick info through a native tooltip.
+    const titles = tree.props.filter((props) => typeof props.title === 'string' && props.title.includes('n00001'))
+    assert(titles.length > 0, 'node block was missing its hover tooltip')
+    assert(titles[0].title.includes('decision body'), 'tooltip did not include the abstract')
   } finally {
     useStateOverrides = null
     useStateIndex = 0

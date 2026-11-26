@@ -238,10 +238,15 @@ updated on each pre-step. `scope: 'permanent'` (global) memory and pinned nodes 
 never flagged. The report never deletes anything automatically; removal is always explicit.
 
 The **Memory GUI** (conversation view → Memory tab) shows this report alongside scope and
-index diagnostics. Selecting a node in the table enables interactive actions in the
-detail card: **Pin/Unpin** toggles the pinned flag, and **Delete** removes that node after
-a confirmation. These POST to `POST /lazymemory/action` and use the same visibility rule
-as the model-facing tools — a session can only act on nodes in its own space (plus
+index diagnostics. The node browser is a compact horizontal strip of color-coded blocks:
+each block shows id, tier, scope, value and a short abstract; **Color blocks by** switches
+the encoding between value, tier and scope; hovering or focusing a block reveals a full
+quick-info tooltip. Selecting a block enables interactive actions in the detail card:
+**Pin/Unpin** toggles the pinned flag, **Make global / Make session-only** toggles the node's
+scope between `permanent` (visible and injectable in every session and workspace, and
+exempt from expiry) and `session`, and **Delete** removes the node after a confirmation.
+These POST to `POST /lazymemory/action` and use the same visibility rule as the
+model-facing tools — a session can only act on nodes in its own space (plus
 permanent/global nodes), never another workspace session's memory. The HTTP route is
 authenticated through the connection service exactly like the state route. `swap` and
 `promote` actions are also available through the route for parity with the CLI.
