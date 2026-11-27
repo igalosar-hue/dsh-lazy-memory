@@ -682,7 +682,12 @@ const CSS = `
 
 /** Styles for the read-only Memory conversation view. Prefixed `lm-`, theme tokens only. */
 const VIEW_CSS = `
-.lm-root { display: flex; flex-direction: column; gap: 14px; padding: 14px 14px 40px; font-size: 13px; line-height: 1.5; color: var(--dsw-alias-label-primary); height: 100%; overflow: auto; box-sizing: border-box; }
+.lm-root { display: flex; flex-direction: column; gap: 16px; padding: 14px 14px 40px; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-primary); height: 100%; overflow: auto; box-sizing: border-box; }
+/* Thin, theme-colored scrollbars for the long panels and the square grid. */
+.lm-root *, .lm-root { scrollbar-width: thin; scrollbar-color: var(--dsw-alias-border-l4) transparent; }
+.lm-root ::-webkit-scrollbar, .lm-root::-webkit-scrollbar { width: 8px; height: 8px; }
+.lm-root ::-webkit-scrollbar-thumb, .lm-root::-webkit-scrollbar-thumb { background: var(--dsw-alias-border-l4); border-radius: 4px; }
+.lm-root ::-webkit-scrollbar-track, .lm-root::-webkit-scrollbar-track { background: transparent; }
 .lm-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .lm-title { font-weight: 600; font-size: 14px; }
 .lm-muted { color: var(--dsw-alias-label-secondary); }
@@ -691,13 +696,19 @@ const VIEW_CSS = `
 .lm-btn:disabled { opacity: 0.5; cursor: default; }
 .lm-btn-danger { color: var(--dsw-alias-label-danger, #d13438); }
 .lm-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.lm-card { border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--dsw-alias-bg-layer-1); }
-.lm-card-title { font-weight: 600; font-size: 12px; color: var(--dsw-alias-label-secondary); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.lm-card { border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--dsw-alias-bg-layer-1); }
+/* Card headers get a real boundary so stacked panels read as distinct surfaces. */
+.lm-card-title { font-weight: 600; font-size: 12px; color: var(--dsw-alias-label-secondary); display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 6px; border-bottom: 0.5px solid var(--dsw-alias-border-l4); }
+.lm-card-title::before { content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--dsw-alias-brand-primary); margin-right: -2px; flex: none; }
+/* Selected-node detail is the focal panel: a left accent border draws the eye. */
+.lm-card-detail { border-left: 3px solid var(--dsw-alias-brand-primary); }
+.lm-card-detail .lm-card-title::before { display: none; }
 .lm-bars { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: var(--dsw-alias-bg-base); }
 .lm-bar-short { background: var(--dsw-alias-brand-primary); }
 .lm-bar-long { background: var(--dsw-alias-state-warn-primary); }
 .lm-bar-archived { background: var(--dsw-alias-label-tertiary); }
-.lm-stats { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.lm-stats { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.lm-chip { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--dsw-alias-bg-base); border: 0.5px solid var(--dsw-alias-border-l4); font-variant-numeric: tabular-nums; line-height: 1.4; }
 .lm-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
 .lm-dot-short { background: var(--dsw-alias-brand-primary); }
 .lm-dot-long { background: var(--dsw-alias-state-warn-primary); }
@@ -706,10 +717,10 @@ const VIEW_CSS = `
 .lm-filters input, .lm-filters select { font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
 .lm-filters input { flex: 1 1 140px; min-width: 100px; }
 .lm-grid { display: grid; grid-template-rows: repeat(7, 30px); grid-auto-flow: column; grid-auto-columns: 30px; gap: 3px; width: 100%; overflow-x: auto; overflow-y: hidden; padding: 2px 2px 6px; }
-.lm-card-node { cursor: pointer; width: 30px; height: 30px; border-radius: 5px; border: 0.5px solid var(--dsw-alias-border-l4); padding: 0; }
+.lm-card-node { cursor: pointer; width: 30px; height: 30px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); padding: 0; box-shadow: inset 0 0 0 1px var(--dsw-alias-bg-base); }
 .lm-card-node:hover { border-color: var(--dsw-alias-brand-primary); transform: scale(1.08); }
 .lm-card-node:focus-visible { outline: 1px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
-.lm-card-node-selected { border: 2px solid var(--dsw-alias-brand-primary); box-shadow: 0 0 0 1px var(--dsw-alias-bg-base); }
+.lm-card-node-selected { border: 2px solid var(--dsw-alias-brand-primary); box-shadow: inset 0 0 0 1px var(--dsw-alias-bg-base), 0 0 0 2px var(--dsw-alias-brand-primary); }
 .lm-block-value-0 { background: var(--dsw-alias-label-tertiary); }
 .lm-block-value-1 { background: var(--dsw-alias-brand-primary); }
 .lm-block-value-2 { background: var(--dsw-alias-state-warn-primary); }
@@ -723,13 +734,13 @@ const VIEW_CSS = `
 .lm-block-global { position: relative; }
 .lm-global-glyph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; pointer-events: none; text-shadow: 0 0 2px var(--dsw-alias-bg-base); }
 .lm-more { font-size: 11px; color: var(--dsw-alias-label-tertiary); padding: 4px 2px; }
-.lm-pill { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); }
+.lm-pill { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); }
 .lm-pill-short { color: var(--dsw-alias-brand-primary); }
 .lm-pill-long { color: var(--dsw-alias-state-warn-primary); }
 .lm-pill-archived { color: var(--dsw-alias-label-tertiary); }
 .lm-pin { color: var(--dsw-alias-state-warn-primary); }
 .lm-tag { display: inline-block; margin-right: 4px; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
-.lm-scope { display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); }
+.lm-scope { display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); }
 .lm-scope-own { color: var(--dsw-alias-brand-primary); }
 .lm-scope-workspace { color: var(--dsw-alias-state-warn-primary); }
 .lm-scope-global { color: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
@@ -745,8 +756,8 @@ const VIEW_CSS = `
 .lm-body { white-space: pre-wrap; font-family: inherit; background: var(--dsw-alias-bg-base); border-radius: 6px; padding: 8px; max-height: 200px; overflow: auto; }
 .lm-hint { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
 .lm-err { color: var(--dsw-alias-state-error-primary); font-size: 12px; }
-.lm-empty { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
-.lm-index { white-space: pre-wrap; font-size: 11px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); border-radius: 6px; padding: 8px; max-height: 160px; overflow: auto; }
+.lm-empty { color: var(--dsw-alias-label-tertiary); font-size: 12px; text-align: center; padding: 16px 12px; border: 0.5px dashed var(--dsw-alias-border-l4); border-radius: 6px; }
+.lm-index { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.6; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); border-radius: 6px; padding: 10px; max-height: 160px; overflow: auto; }
 `
 
 /**
@@ -1082,12 +1093,12 @@ function OverviewCard({ t, state }) {
       h('span', { className: 'lm-hint' }, t('viewMode', { mode: modeLabel(t, state.settings?.distillMode ?? 'rules') }))),
     h(TierBar, { t, tiers, total }),
     h('div', { className: 'lm-stats' },
-      h('span', null, t('viewNodes', {
+      h('span', { className: 'lm-chip' }, t('viewNodes', {
         count: total,
         blocks: state.totals?.blocks ?? 0,
         pinned: state.totals?.pinned ?? 0,
       })),
-      h('span', null, tierLine)),
+      h('span', { className: 'lm-chip' }, tierLine)),
     h('div', { className: 'lm-hint' }, t('viewIndexLine', {
       lines: state.index?.lines ?? 0,
       maxNodes: state.settings?.indexMaxNodes ?? 0,
@@ -1227,7 +1238,7 @@ function DetailCard({ t, node, sessionId, onAction, actionBusy }) {
       h('p', { className: 'lm-empty' }, t('viewDetailNone')))
   }
   const source = node.source !== null && typeof node.source === 'object' ? node.source : null
-  return h('section', { className: 'lm-card' },
+  return h('section', { className: 'lm-card lm-card-detail' },
     h('div', { className: 'lm-card-title' }, t('viewDetail'), h('span', { className: 'lm-hint' }, node.id)),
     h('dl', { className: 'lm-detail' },
       h('dt', null, t('viewColTier')), h('dd', null, t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`)),
