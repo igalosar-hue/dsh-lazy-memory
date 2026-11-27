@@ -198,12 +198,22 @@ export async function apply(ctx, rawConfig) {
   // static (no per-step facts), so the system-prompt assembly stays byte-identical
   // across steps and keeps its KV-cache prefix. Skip when the service is absent.
   ctx.effect(() => {
-    if (typeof ctx.systemPrompt?.section !== 'function') return undefined
+    // Cordis guards direct service-property access: `ctx.systemPrompt` throws
+    // "cannot get property without inject" unless the row declares it. Resolve
+    // the optional service through ctx.get() in try/catch instead, matching the
+    // plugin's other optional-service seams (`sessionPersistence`).
+    let systemPrompt
+    try {
+      systemPrompt = typeof ctx.get === 'function' ? ctx.get('systemPrompt') : undefined
+    } catch {
+      systemPrompt = undefined
+    }
+    if (typeof systemPrompt?.section !== 'function') return undefined
     // A provider function is still prefix-safe: it returns a byte-identical
     // string for every step while the flag is unchanged. This lets the GUI
     // opt-out take effect on the next assembly (a section change rebuilds the
     // system node once) without a plugin reload.
-    const dispose = ctx.systemPrompt.section({
+    const dispose = systemPrompt.section({
       name: GUIDANCE_SECTION_NAME,
       order: GUIDANCE_SECTION_ORDER,
       text: () => guidanceText(settings),

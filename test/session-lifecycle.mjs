@@ -30,19 +30,23 @@ test('retirement markers persist, are bounded, and are reversible', async () => 
   assert.ok(!keys.includes('s0'))
 })
 
+// Cordis guards direct service-property access, so the resolver reads services
+// through ctx.get(). The fake contexts mirror that shape.
+const ctxWith = (services) => ({ get: (name) => services[name] })
+
 test('availability prefers sessionQuery and falls back to live + persisted', async () => {
-  const viaQuery = createSessionAvailability({
+  const viaQuery = createSessionAvailability(ctxWith({
     sessionQuery: { listSessions: async () => [{ id: 'a' }, { id: 'b' }] },
-  })
+  }))
   assert.deepEqual([...await viaQuery.knownSessionIds()].sort(), ['a', 'b'])
 
-  const viaFallback = createSessionAvailability({
+  const viaFallback = createSessionAvailability(ctxWith({
     sessions: { list: () => [{ id: 'live' }] },
-    get: () => ({ list: async () => [{ header: { id: 'stored' } }] }),
-  })
+    sessionPersistence: { list: async () => [{ header: { id: 'stored' } }] },
+  }))
   assert.deepEqual([...await viaFallback.knownSessionIds()].sort(), ['live', 'stored'])
 
-  const unavailable = createSessionAvailability({})
+  const unavailable = createSessionAvailability(ctxWith({}))
   assert.equal(await unavailable.knownSessionIds(), undefined)
 })
 
@@ -52,9 +56,9 @@ test('availability memoizes for its TTL and refetches after expiry', async () =>
   const originalNow = Date.now
   Date.now = () => now
   try {
-    const resolver = createSessionAvailability({
+    const resolver = createSessionAvailability(ctxWith({
       sessionQuery: { listSessions: async () => { calls++; return [{ id: 'a' }] } },
-    }, 30_000)
+    }), 30_000)
     await resolver.knownSessionIds()
     await resolver.knownSessionIds()
     assert.equal(calls, 1)
