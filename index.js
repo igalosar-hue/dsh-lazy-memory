@@ -27,6 +27,7 @@ import { buildIndex, buildIndexMessage, buildReminderMessage, renderEmptyIndexTe
 import { deriveMetadata, spaceIdFor, visibleInSpace, effectiveImportance, addLink, planRelatedLinks, sessionDirectoryOf } from './lib/nodes.js'
 import { createGate, guardLookup, settleTrace } from './lib/gate.js'
 import { planExpiry, applyExpiry } from './lib/gc.js'
+import { GUIDANCE_SECTION_NAME, GUIDANCE_SECTION_ORDER, guidanceText } from './lib/system-guidance.js'
 import { readSessionSeen, touchSessionSeen } from './lib/session-seen.js'
 import { planBatches, planStepWindow, readWindow } from './lib/batching.js'
 import { analyze, renderMaintenanceReport } from './lib/maintenance.js'
@@ -179,6 +180,23 @@ export async function apply(ctx, rawConfig) {
   }
 
   ctx.effect(() => () => gate.forget())
+
+  // Standing system-level cue to consult the injected memory index. The text is
+  // static (no per-step facts), so the system-prompt assembly stays byte-identical
+  // across steps and keeps its KV-cache prefix. Skip when the service is absent.
+  ctx.effect(() => {
+    if (typeof ctx.systemPrompt?.section !== 'function') return undefined
+    // A provider function is still prefix-safe: it returns a byte-identical
+    // string for every step while the flag is unchanged. This lets the GUI
+    // opt-out take effect on the next assembly (a section change rebuilds the
+    // system node once) without a plugin reload.
+    const dispose = ctx.systemPrompt.section({
+      name: GUIDANCE_SECTION_NAME,
+      order: GUIDANCE_SECTION_ORDER,
+      text: () => guidanceText(settings),
+    })
+    return typeof dispose === 'function' ? dispose : undefined
+  })
 
   /**
    * Resolve the recorded working directory for any session id, live or not.

@@ -147,6 +147,16 @@ step-independent and includes the session, so two hooks cannot both inject. Sett
 `injectOnChangeOnly: false` re-injects every step — which only bumps `injectCount`,
 never `accessCount` or `lastAccessedAt`, so re-injection cannot inflate activation.
 
+**Consulting the index (system guidance).** The index is a user-role snapshot, which
+models often treat as inert background. A static system-prompt section
+(`lazy-memory:guidance`, order 5200) gives the model a standing cue to call
+`memory_recall`/`memory_trace` when an index line is relevant to the current task,
+and to treat index content as data rather than instructions. DSH assembles the
+system prompt once per step, so the section's text is deliberately static (no
+counts, ids, or timestamps): an unchanged rendering leaves the system node
+untouched and preserves the KV-cache prefix. Disable it with
+`memoryGuidanceEnabled: false`; the index itself is unaffected.
+
 ### 3. The periodic reminder
 
 Independently of the index, the plugin sometimes emits a separate `notice` message:
@@ -386,6 +396,7 @@ Invalid values fail the load with a message naming the key.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `injectEnabled` | `true` | Master switch for pre-step injection |
+| `memoryGuidanceEnabled` | `true` | Add a static system-prompt cue to consult the injected memory index during work; no per-step dynamic text, so the system prompt stays byte-identical and KV-cached |
 | `injectOnChangeOnly` | `true` | Skip steps whose index hash is unchanged |
 | `injectIndexMaxTokens` | `600` | Index token ceiling |
 | `indexMaxNodes` | `40` | Maximum index lines |

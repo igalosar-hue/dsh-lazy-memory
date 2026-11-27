@@ -32,6 +32,8 @@ export const Config = z.object({
     .description('Output budget for one distillation.'),
   injectEnabled: z.boolean().default(true).volatile()
     .description('Render the active blocks and memories into the next step.'),
+  memoryGuidanceEnabled: z.boolean().default(true).volatile()
+    .description('Add a static system-prompt cue to consult the injected memory index during work.'),
   injectOnChangeOnly: z.boolean().default(true).volatile()
     .description('Inject only when the active set changed, instead of on every step.'),
   injectMaxTokens: z.number().default(800).volatile()

@@ -191,7 +191,7 @@ check('the page view renders every field and a save control', () => {
     form: { state: readyState, mutate: async () => true },
   }))
   const text = tree.text.join(' ')
-  for (const label of ['LLM 调用', '上下文注入（仅用于旧版估算）', '蒸馏输出 token 预算', '压缩摘要字符上限', '记忆块 token 预算', '永久记忆 token 预算', '保存']) {
+  for (const label of ['LLM 调用', '上下文注入（仅用于旧版估算）', '提示模型查阅记忆', '蒸馏输出 token 预算', '压缩摘要字符上限', '记忆块 token 预算', '永久记忆 token 预算', '保存']) {
     assert(text.includes(label), `page was missing "${label}"`)
   }
   const aria = tree.props.filter((props) => typeof props['aria-label'] === 'string').map((props) => props['aria-label'])
