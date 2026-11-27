@@ -35,6 +35,7 @@ import { planBatches, planStepWindow, readWindow } from './lib/batching.js'
 import { analyze, renderMaintenanceReport } from './lib/maintenance.js'
 import { exportDocument, normalizeDocument, adoptSpace, applyDocument } from './lib/portability.js'
 import { planBackfill, applyBackfill, isLegacySpace } from './lib/backfill.js'
+import { createDirectoryCache } from './lib/directory-cache.js'
 import { registerUIRoutes } from './lib/ui-routes.js'
 import { liveSettings } from './lib/settings.js'
 import { estimateTokens } from './lib/util.js'
@@ -222,38 +223,48 @@ export async function apply(ctx, rawConfig) {
   })
 
   /**
-   * Resolve the recorded working directory for any session id, live or not.
-   *
-   * The live `workingDirectory` service only knows live sessions, but a backfill
-   * must re-home nodes from sessions that ended long ago. Persisted session
-   * headers carry the same `cwd` the service would project, so they are the
-   * fallback source. The map is built once per call site and cached briefly,
-   * because `sessionPersistence.list()` reads every stored header.
+   * Read stored session headers as `[id, cwd]` pairs. This is the only async
+   * source of truth; sessions created after load appear here, which the old
+   * load-time-only map never saw.
+   * @returns {Promise<Array<[string,string]>>} session directory pairs.
+   */
+  async function readStoredDirectories() {
+    const service = typeof ctx.get === 'function' ? ctx.get('sessionPersistence') : undefined
+    const snapshots = typeof service?.list === 'function' ? await service.list() : []
+    const pairs = []
+    for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
+      const header = snapshot?.header
+      const id = header?.id === undefined || header?.id === null ? '' : String(header.id)
+      const cwd = typeof header?.cwd === 'string' ? header.cwd : ''
+      if (id !== '' && cwd !== '') pairs.push([id, cwd])
+    }
+    return pairs
+  }
+
+  /** Directory cache bridging the async header store to the sync write path. */
+  const directoryCache = createDirectoryCache({ readStored: readStoredDirectories })
+
+  /**
+   * Resolve a session's directory asynchronously. A live session's own cwd is
+   * preferred; otherwise an unknown session forces a fresh stored-header scan
+   * instead of trusting a stale load-time cache.
    * @param {string} sessionId - session identity.
-   * @returns {Promise<string>} the absolute directory, or `''`.
+   * @returns {Promise<string>} the directory, or `''`.
    */
   async function directoryOfSessionId(sessionId) {
     const id = String(sessionId ?? '')
     if (id === '') return ''
+    let liveDirectory = ''
     let live
     try { live = ctx.sessions?.get?.(id) } catch { live = undefined }
-    if (live !== undefined) {
-      const directory = sessionDirectory(ctx, live)
-      if (directory !== '') return directory
-    }
-    const persisted = await persistedDirectories()
-    return persisted.get(id) ?? ''
+    if (live !== undefined) liveDirectory = sessionDirectory(ctx, live)
+    return directoryCache.resolve(id, liveDirectory)
   }
 
-  /** Cached `sessionId -> cwd` map read from stored session headers. */
-  let persistedCache = { at: 0, map: new Map() }
   /**
-   * Synchronous directory reader for the write path.
-   *
-   * `spaceOf` is called on every turn and cannot await, but the live session
-   * object frequently carries no header, which is exactly why new nodes kept
-   * landing in private `session:<id>` spaces. The cache is warmed at load, so
-   * this lookup answers from memory without touching persistence.
+   * Synchronous directory reader for the write path (`spaceOf`). Answers from
+   * the cache, which is warmed at load and refreshed for new sessions in the
+   * async pre-step before any node is written.
    * @param {any} session - live session.
    * @returns {string} the directory, or `''`.
    */
@@ -261,30 +272,7 @@ export async function apply(ctx, rawConfig) {
     const direct = sessionDirectory(ctx, session)
     if (direct !== '') return direct
     const id = session?.id === undefined || session?.id === null ? '' : String(session.id)
-    return id === '' ? '' : (persistedCache.map.get(id) ?? '')
-  }
-  /**
-   * Read every stored session header once and index its `cwd`.
-   * @returns {Promise<Map<string, string>>} session id to directory.
-   */
-  async function persistedDirectories() {
-    const now = Date.now()
-    if (now - persistedCache.at < 30_000) return persistedCache.map
-    const map = new Map()
-    try {
-      const service = typeof ctx.get === 'function' ? ctx.get('sessionPersistence') : undefined
-      const snapshots = typeof service?.list === 'function' ? await service.list() : []
-      for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
-        const header = snapshot?.header
-        const id = header?.id === undefined || header?.id === null ? '' : String(header.id)
-        const cwd = typeof header?.cwd === 'string' ? header.cwd : ''
-        if (id !== '' && cwd !== '') map.set(id, cwd)
-      }
-    } catch (error) {
-      warn(`could not read stored session directories: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    persistedCache = { at: now, map }
-    return map
+    return id === '' ? '' : directoryCache.peek(id)
   }
 
   // Local maintenance on load: report-only unless explicitly opted in. No model
@@ -461,6 +449,10 @@ export async function apply(ctx, rawConfig) {
     const session = agent?.session
     if (session === undefined || session === null) throw new Error('no session to distill')
     const sessionId = String(session.id)
+    // Distillation writes episode nodes with `spaceOf(session)`; make sure this
+    // session's directory is cached first, even on a path that never ran the
+    // pre-step hook (delegated turns, manual distill, post-turn flush).
+    if (sessionId !== '') await directoryOfSessionId(sessionId)
     if (
       options?.allowDelegated !== true
       && !settings.distillDelegatedSessions
@@ -852,6 +844,13 @@ export async function apply(ctx, rawConfig) {
    * @returns {Promise<any>} the (possibly augmented) decision.
    */
   async function tieredPreStep({ decision, store, session, sessionId }) {
+    // Resolve this session's directory before the sync `spaceOf` below. The
+    // cache forces a fresh stored-header scan when the session is unknown, so
+    // a session created after load resolves its folder space on its very first
+    // turn instead of writing private nodes for the rest of its life.
+    if (sessionId !== '') {
+      await directoryOfSessionId(sessionId)
+    }
     const spaceId = spaceOf(session)
     const query = recentUserText(session)
     // Persist liveness so scope-aware maintenance can distinguish an ended
@@ -1235,11 +1234,10 @@ export async function apply(ctx, rawConfig) {
   })
 
   // Warm the stored-directory cache before anything writes. `spaceOf` runs on
-  // every turn and cannot await, so without this a session whose live object
-  // carries no header keeps resolving to a private `session:<id>` space — which
-  // is what made new memory invisible to the rest of the folder.
+  // every turn and cannot await. Sessions created later are handled by the
+  // forced refresh in the async pre-step, not by this one-time warm.
   try {
-    await persistedDirectories()
+    await directoryCache.refresh()
   } catch (error) {
     warn(`could not warm stored session directories: ${error instanceof Error ? error.message : String(error)}`)
   }
