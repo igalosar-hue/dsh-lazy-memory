@@ -231,6 +231,13 @@ const TEXT = {
     viewMaintProtected: 'Protected orphans',
     viewMaintDangling: 'Dangling links',
     viewMaintCycles: 'Cycles',
+    viewMaintOwners: 'Sessions with memory',
+    viewMaintOwnerRetired: 'retired',
+    viewMaintOwnerMissing: 'not in storage',
+    viewMaintRetire: 'Retire',
+    viewMaintUnretire: 'Unretire',
+    viewMaintRetireConfirm: 'Retire session {id}? Its nodes become eligible for GC (nothing is deleted yet).',
+    viewMaintUnretireConfirm: 'Unretire session {id}? Its nodes will no longer be prioritised for GC.',
     viewMaintRerun: 'Re-run audit',
     viewGCLabel: 'Expiry (GC)',
     viewGCPreview: 'Preview expiry',
@@ -504,6 +511,13 @@ const TEXT = {
     viewMaintProtected: '受保护孤立节点',
     viewMaintDangling: '悬空链接',
     viewMaintCycles: '循环',
+    viewMaintOwners: '有记忆的会话',
+    viewMaintOwnerRetired: '已退役',
+    viewMaintOwnerMissing: '不在存储中',
+    viewMaintRetire: '退役',
+    viewMaintUnretire: '取消退役',
+    viewMaintRetireConfirm: '退役会话 {id}？其节点将成为 GC 候选（现在不会删除任何内容）。',
+    viewMaintUnretireConfirm: '取消退役会话 {id}？其节点将不再优先进入 GC。',
     viewMaintRerun: '重新审计',
     viewGCLabel: '过期清理（GC）',
     viewGCPreview: '预览过期节点',
@@ -1321,6 +1335,24 @@ function MaintenanceCard({
                   }, t('viewActionForget'))) : null)
             })) : null)
         }))),
+        (maintenance?.owners ?? []).length > 0 ? h('div', { className: 'lm-maint-group' },
+          h('button', {
+            type: 'button', className: 'lm-btn', disabled: busy,
+            onClick: () => setOpen(open === 'owners' ? null : 'owners'),
+          }, `${t('viewMaintOwners')} (${maintenance.owners.length}) ${open === 'owners' ? '▾' : '▸'}`),
+          open === 'owners' ? h('div', { className: 'lm-maint-list' }, maintenance.owners.map(owner =>
+            h('div', { key: owner.id, className: 'lm-maint-item' },
+              h('span', null, `${owner.id} · ${owner.nodes} nodes${owner.retired ? ` · ${t('viewMaintOwnerRetired')}` : ''}${owner.missing ? ` · ${t('viewMaintOwnerMissing')}` : ''}`),
+              h('span', { className: 'lm-actions' },
+                h('button', {
+                  type: 'button', className: 'lm-btn', disabled: busy,
+                  onClick: () => {
+                    const message = owner.retired ? t('viewMaintUnretireConfirm', { id: owner.id }) : t('viewMaintRetireConfirm', { id: owner.id })
+                    if (typeof window === 'undefined' || window.confirm(message)) {
+                      onAction(owner.retired ? 'unretireSession' : 'retireSession', owner.id)
+                    }
+                  },
+                }, owner.retired ? t('viewMaintUnretire') : t('viewMaintRetire')))))) : null) : null,
         h('div', { className: 'lm-maint-gc' },
           h('div', { className: 'lm-actions' },
             h('span', { className: 'lm-hint' }, t('viewGCLabel')),

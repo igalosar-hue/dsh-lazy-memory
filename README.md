@@ -711,6 +711,20 @@ acting session can see (`visibleInSpace`), so one session can never expire anoth
 session's nodes in a shared store; the reported `value` is still priced against the
 whole store so it matches the panel.
 
+**Session existence and retirement.** Maintenance (never the per-step hot path)
+can additionally resolve which session ids still exist by consulting
+`ctx.sessionQuery.listSessions()` (live + persisted sessions), falling back to
+live sessions plus `ctx.sessionPersistence.list()`. It is cached for 30 seconds
+because enumeration is unpaginated. A node whose owner is confirmed absent is
+flagged as `missing-owner`; an owner with no last-seen time and no enumeration
+result stays protected (conservative). The Memory GUI also lets you **retire** a
+session from Maintenance → "Sessions with memory" → Retire. Retirement writes a
+bounded, reversible `retiredSessions` marker; it flags that owner's nodes for GC
+and lets them skip the `gcUnseenMs` wait, but all other GC gates still apply and
+nothing is deleted until an explicit apply. Unretire removes the marker. Both
+missing-owner and retired-owner bypasses require positive evidence — idle
+sessions are still governed by the original `sessionSeen` timeout.
+
 `memory_maintain` is read-only. Its report text still suggests
   `memory_maintain({ apply: true })`; no `apply` argument is implemented, and nothing is
   auto-repaired. The rendered report itself already says to use `memory_forget`.

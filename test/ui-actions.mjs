@@ -35,6 +35,9 @@ function mockStore() {
   let nextMemory = 1
   return {
     nodes, blocks, memories,
+    global: {},
+    listNodes: () => [...nodes.values()],
+    persistGlobal: async () => {},
     getNode: id => nodes.get(id),
     getBlock: id => blocks.get(id),
     getMemory: id => memories.get(id),
@@ -60,7 +63,22 @@ function mockStore() {
 }
 
 await test('action whitelist is stable', () => {
-  assert.deepEqual([...UI_ACTIONS], ['pin', 'unpin', 'swap', 'promote', 'forget', 'globalize', 'localize'])
+  assert.deepEqual([...UI_ACTIONS], ['pin', 'unpin', 'swap', 'promote', 'forget', 'globalize', 'localize', 'retireSession', 'unretireSession'])
+})
+
+await test('retire/unretire session flags owners that have memory', async () => {
+  const store = mockStore()
+  let result = await applyUIAction({ store, action: 'retireSession', id: 's2', spaceId: 'ws:/work/a', sessionId: 's1' })
+  assert.equal(result.ok, true)
+  assert.equal(store.global.retiredSessions.s2 > 0, true)
+  result = await applyUIAction({ store, action: 'unretireSession', id: 's2', spaceId: 'ws:/work/a', sessionId: 's1' })
+  assert.equal(result.ok, true)
+  assert.equal(store.global.retiredSessions.s2, undefined)
+  // A session with no nodes cannot create a stray marker.
+  await assert.rejects(
+    () => applyUIAction({ store, action: 'retireSession', id: 'ghost', spaceId: 'ws:/work/a', sessionId: 's1' }),
+    /has no memory/,
+  )
 })
 
 await test('pin/unpin toggles only visible nodes', async () => {

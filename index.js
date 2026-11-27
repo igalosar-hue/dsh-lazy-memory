@@ -29,6 +29,8 @@ import { createGate, guardLookup, settleTrace } from './lib/gate.js'
 import { planExpiry, applyExpiry } from './lib/gc.js'
 import { GUIDANCE_SECTION_NAME, GUIDANCE_SECTION_ORDER, guidanceText } from './lib/system-guidance.js'
 import { readSessionSeen, touchSessionSeen } from './lib/session-seen.js'
+import { readRetiredSessions } from './lib/retired-sessions.js'
+import { createSessionAvailability } from './lib/session-availability.js'
 import { planBatches, planStepWindow, readWindow } from './lib/batching.js'
 import { analyze, renderMaintenanceReport } from './lib/maintenance.js'
 import { exportDocument, normalizeDocument, adoptSpace, applyDocument } from './lib/portability.js'
@@ -126,6 +128,17 @@ export async function apply(ctx, rawConfig) {
   // budget. Pure rules live in lib/activation.js and lib/gate.js. All state is
   // ephemeral per session and discarded on unload; nothing is written to the log.
   const gate = createGate(() => settings)
+  // Maintenance-only session availability resolver. Never called from the
+  // pre-step hot path; a 30s memo bounds the unpaginated session enumeration.
+  const availability = createSessionAvailability(ctx)
+  /** Shared inputs for every maintenance report (tool, CLI, GUI, on-load). */
+  async function maintenanceInputs(store) {
+    return {
+      sessionSeen: readSessionSeen(store),
+      retiredSessions: readRetiredSessions(store),
+      knownSessions: await availability.knownSessionIds(),
+    }
+  }
   /** Resolve the portable space identity for a live session. */
   const spaceOf = (session) => spaceIdFor(session, settings, directoryOfSession)
   /**
@@ -276,7 +289,7 @@ export async function apply(ctx, rawConfig) {
         orphanMinAgeMs: settings.orphanMinAgeMs,
         reportLimit: settings.maintenanceReportLimit,
         config: settings,
-        sessionSeen: readSessionSeen(store),
+        ...await maintenanceInputs(store),
         sessionGcUnseenMs: settings.sessionGcUnseenMs,
       })
       if (report.counts.nodes > 0 && (report.counts.dangling || report.counts.orphans || report.counts.pruneCandidates)) {
@@ -953,6 +966,7 @@ export async function apply(ctx, rawConfig) {
         sessionSeq: (id, liveSession) => (liveSession && String(liveSession.id) === String(id) && typeof liveSession.seq === 'number' ? liveSession.seq : undefined),
         spaceIdOf: (session) => spaceOf(session),
         sessionSeenOf: (target) => readSessionSeen(target),
+        maintenanceInputsOf: (target) => maintenanceInputs(target),
         // Refund the unused part of a trace's up-front hop charge. Resolved lazily
         // so the seam never captures a stale session state object.
         settleTraceOf: (session, visited) => {
@@ -1103,7 +1117,7 @@ export async function apply(ctx, rawConfig) {
         orphanMinAgeMs: settings.orphanMinAgeMs,
         reportLimit: settings.maintenanceReportLimit,
         config: settings,
-        sessionSeen: readSessionSeen(store),
+        ...await maintenanceInputs(store),
         sessionGcUnseenMs: settings.sessionGcUnseenMs,
       })
       return { kind: 'success', text: renderMaintenanceReport(report) }
@@ -1119,6 +1133,7 @@ export async function apply(ctx, rawConfig) {
       const visible = all.filter(node => visibleInSpace(node, spaceId, liveSessionId))
       const plan = planExpiry({
         nodes: visible, allNodes: all, store, config: settings,
+        ...await maintenanceInputs(store),
       })
       if (!plan.enabled) {
         return { kind: 'success', text: 'Node expiry is disabled (gcEnabled: false). Nothing was changed.' }
@@ -1204,6 +1219,7 @@ export async function apply(ctx, rawConfig) {
         storeFor: (session) => hub.resolve(session),
         gateState: (sessionId, spaceId) => gate.stateOf(sessionId, spaceId),
         directoryOf,
+        maintenanceInputs,
       }), 'lazy-memory UI routes')
     },
   })
