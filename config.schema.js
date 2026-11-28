@@ -17,8 +17,10 @@ export const Config = z.object({
     .description('Distil finished turns and render the active set. Off leaves the profile untouched.'),
   distillOnTurnEnd: z.boolean().default(true).volatile()
     .description('Distil every finished turn in the background.'),
-  distillDelegatedSessions: z.boolean().default(false).volatile()
-    .description('Also distil subagent sessions; their blocks stay inside their own sessions.'),
+  distillDelegatedSessions: z.boolean().default(true).volatile()
+    .description('Also distil subagent sessions. Children inherit the workspace, so their nodes go into the SHARED folder space and are visible to the parent as workspace memory.'),
+  delegatedMinImportance: z.number().min(0).max(3).step(1).default(1).volatile()
+    .description('Importance bucket (0-3) a delegated turn must reach to produce a memory node; lower-scoring child turns are skipped.'),
   distillMode: z.union([z.const('rules'), z.const('hybrid'), z.const('model')]).default('rules').volatile()
     .description('How a finished turn becomes memory: deterministic rules (free, offline), '
       + 'rules with an LLM fallback when too thin, or always LLM.'),
@@ -147,6 +149,8 @@ export const Config = z.object({
   // summarize() hook. The default plugin is never disabled or reconfigured.
   softCompaction: z.boolean().default(false).volatile()
     .description('Use a memory-native, model-free checkpoint when compaction runs. Reversible, applies live.'),
+  compactDelegatedSessions: z.boolean().default(false).volatile()
+    .description('Separate opt-in: also apply soft compaction inside subagent sessions. Off by default because child trigger/window resolution is not yet verified live.'),
   compactStoreRegion: z.boolean().default(true).volatile()
     .description('Persist the region compaction discards as a lazy-memory node, so nothing compacted is lost.'),
   compactSummaryMinNodes: z.number().default(2).volatile()

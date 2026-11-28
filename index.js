@@ -18,6 +18,7 @@ import { createStoreHub } from './lib/store-hub.js'
 import { collectTurn } from './lib/transcript.js'
 import { runDistillation, resolveRoute } from './lib/distill.js'
 import { deterministicDistill, importanceFromText } from './lib/distill-rules.js'
+import { distillationAllowed, delegatedValueAllowed, parentSessionOf, softCompactionAllowed } from './lib/delegation.js'
 import { renderEmptySnapshotText, SOURCE_KIND } from './lib/payload.js'
 import { createToolDefinitions, renderStatusText } from './lib/tools.js'
 import { createTieredTools } from './lib/tiered-tools.js'
@@ -134,10 +135,20 @@ export async function apply(ctx, rawConfig) {
   const availability = createSessionAvailability(ctx)
   /** Shared inputs for every maintenance report (tool, CLI, GUI, on-load). */
   async function maintenanceInputs(store) {
+    const knownSessions = await availability.knownSessionIds()
+    // Human-readable titles for the sessions that own stored nodes. Best effort:
+    // a missing/failed title simply leaves the id as the display label. Kept out
+    // of the hot path (maintenance/GC/UI only) and batched/cached in availability.
+    const ownerIds = new Set()
+    for (const node of store.listNodes()) {
+      if (typeof node.sessionId === 'string' && node.sessionId !== '') ownerIds.add(node.sessionId)
+    }
+    const sessionTitles = await availability.titlesFor(ownerIds)
     return {
       sessionSeen: readSessionSeen(store),
       retiredSessions: readRetiredSessions(store),
-      knownSessions: await availability.knownSessionIds(),
+      knownSessions,
+      sessionTitles,
     }
   }
   /** Resolve the portable space identity for a live session. */
@@ -344,6 +355,15 @@ export async function apply(ctx, rawConfig) {
       // Volatile toggle: consulted on every call, so switching soft compaction
       // on/off in the settings panel takes effect without a plugin reload.
       enabled() { return settings.softCompaction === true },
+      // Delegated sessions are a SEPARATE opt-in. When it is off, a child's
+      // compaction falls straight through to the shipped engine; no node
+      // checkpoints, no config swap, no region persistence for that child.
+      appliesTo(agent) {
+        return softCompactionAllowed({
+          agent,
+          compactDelegatedSessions: settings.compactDelegatedSessions,
+        })
+      },
       sessionIdFor(agent) {
         const id = agent?.session?.id
         return id === undefined || id === null ? '' : String(id)
@@ -472,11 +492,11 @@ export async function apply(ctx, rawConfig) {
     // session's directory is cached first, even on a path that never ran the
     // pre-step hook (delegated turns, manual distill, post-turn flush).
     if (sessionId !== '') await directoryOfSessionId(sessionId)
-    if (
-      options?.allowDelegated !== true
-      && !settings.distillDelegatedSessions
-      && typeof session.meta?.parentSession === 'string'
-    ) {
+    if (!distillationAllowed({
+      session,
+      distillDelegatedSessions: settings.distillDelegatedSessions,
+      allowDelegated: options?.allowDelegated,
+    })) {
       return { ignored: 'delegated session' }
     }
     const resolved = Number.isSafeInteger(turn) ? turn : latestTurnOf(session)
@@ -548,6 +568,17 @@ export async function apply(ctx, rawConfig) {
         })
       }
     }
+    // Delegated turns must clear a low-value floor before they create a node.
+    // The check is deliberately AFTER scoring: rules are free, and the whole
+    // point is to keep a child's durable findings while dropping trivial noise.
+    // Root turns are never filtered by this floor (see delegatedValueAllowed).
+    if (!delegatedValueAllowed({
+      session: prepared.session,
+      importance: importanceFromText(result.text),
+      minImportance: settings.delegatedMinImportance,
+    })) {
+      return { ignored: 'delegated turn below delegatedMinImportance', text: result.text }
+    }
     const block = await target.addBlock({
       sessionId: prepared.sessionId,
       turn: prepared.turn,
@@ -606,6 +637,10 @@ export async function apply(ctx, rawConfig) {
         source: prepared.sessionId !== ''
           ? { sessionId: prepared.sessionId, fromSeq: prepared.transcript.fromSeq, toSeq: prepared.transcript.toSeq }
           : null,
+        // Top-level, not inside `source`: normalizeNode only keeps known keys in
+        // `source`, so a nested parentSession would be silently dropped. Clear
+        // provenance lets maintenance group a child's nodes by its parent.
+        parentSession: parentSessionOf(prepared.session) ?? '',
       })
       if (prior !== undefined && settings.autoLinkTurns) {
         await target.putNode({ ...prior, links: { ...(prior.links ?? {}), next: node.id } })

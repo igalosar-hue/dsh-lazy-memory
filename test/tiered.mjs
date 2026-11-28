@@ -105,6 +105,18 @@ await test('normalizeNode drops malformed and normalizes importance and links', 
   assert.deepEqual(linkTargets(n).sort(), ['a', 'n2'])
 })
 
+await test('normalizeNode keeps parentSession provenance from delegated nodes', () => {
+  const n = normalizeNode({ body: 'child finding', parentSession: 's-root' }, 'n1')
+  assert.equal(n.parentSession, 's-root')
+  // A nested value inside `source` is NOT preserved (source has a fixed shape),
+  // which is why the plugin writes parentSession at the top level.
+  const nested = normalizeNode({ body: 'x', source: { sessionId: 's1', fromSeq: 1, toSeq: 2, parentSession: 'p' } }, 'n2')
+  assert.equal(nested.parentSession, '')
+  assert.equal(nested.source.parentSession, undefined)
+  const root = normalizeNode({ body: 'x' }, 'n3')
+  assert.equal(root.parentSession, '')
+})
+
 await test('tokenizer and metadata derivation are local and deterministic', () => {
   const tags = tokenizeTags('deploy deploy the server config', 4, 3)
   assert.ok(tags.includes('deploy'))
@@ -616,6 +628,11 @@ await test('tiered config defaults are safe with the gate on and no flat mode', 
   // same patch, so a second flag could only mislead.
   assert.equal(c.compactUseEngineSignal, undefined)
   assert.equal(c.softCompaction, false)
+  // Delegated sessions distil by default, but only above a low-value floor;
+  // their soft compaction is a separate, OFF-by-default opt-in.
+  assert.equal(c.distillDelegatedSessions, true)
+  assert.equal(c.delegatedMinImportance, 1)
+  assert.equal(c.compactDelegatedSessions, false)
   assert.equal(c.compactFallbackToModel, true)
   assert.equal(c.trivialFloor, 1)
   assert.equal(c.orphanImportanceThreshold, 2)

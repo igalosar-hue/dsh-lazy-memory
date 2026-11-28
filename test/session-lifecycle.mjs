@@ -50,6 +50,38 @@ test('availability prefers sessionQuery and falls back to live + persisted', asy
   assert.equal(await unavailable.knownSessionIds(), undefined)
 })
 
+test('availability resolves titles in one batch, isolates failures, and caches', async () => {
+  let callIds = null
+  let calls = 0
+  const resolver = createSessionAvailability(ctxWith({
+    sessionQuery: {
+      readTitleSnapshots: async (ids) => {
+        calls++
+        callIds = [...ids]
+        return [
+          { sessionId: 'a', status: 'fulfilled', value: { title: { title: ' Fix login bug ' } } },
+          { sessionId: 'b', status: 'rejected', reason: new Error('bad log') },
+          { sessionId: 'c', status: 'fulfilled', value: {} },
+        ]
+      },
+    },
+  }))
+  const titles = await resolver.titlesFor(['a', 'b', 'c', 'a'])
+  assert.equal(calls, 1, 'one batched call')
+  assert.deepEqual(callIds, ['a', 'b', 'c'], 'ids deduplicated before the call')
+  assert.equal(titles.a, 'Fix login bug', 'title trimmed and mapped')
+  assert.equal(titles.b, undefined, 'rejected session has no title')
+  assert.equal(titles.c, undefined, 'session without a title is omitted')
+  // Cached: a second lookup for a known-good id makes no new call.
+  await resolver.titlesFor(['a'])
+  assert.equal(calls, 1)
+  // Missing id is retried (b/c were not cached), but a still succeeds from cache.
+  await resolver.titlesFor(['a', 'b'])
+  assert.equal(calls, 2)
+  // No service -> empty, never throws.
+  assert.deepEqual(await createSessionAvailability(ctxWith({})).titlesFor(['a']), {})
+})
+
 test('availability memoizes for its TTL and refetches after expiry', async () => {
   let calls = 0
   let now = 1000
@@ -97,6 +129,22 @@ test('analyze flags missing, retired and idle owners separately', () => {
   assert.equal(alive.missing, false)
   assert.equal(report.owners.find(owner => owner.id === 'gone').missing, true)
   assert.equal(report.owners.find(owner => owner.id === 'retired').retired, true)
+})
+
+test('analyze attaches human titles to owners without replacing the id', () => {
+  const nodes = [
+    node('n1', { sessionId: 's-named' }),
+    node('n2', { sessionId: 's-untitled' }),
+  ]
+  const report = analyze({
+    nodes,
+    sessionTitles: { 's-named': 'Fix login bug' },
+    sessionSeen: {},
+  })
+  const named = report.owners.find(owner => owner.id === 's-named')
+  assert.equal(named.title, 'Fix login bug')
+  const untitled = report.owners.find(owner => owner.id === 's-untitled')
+  assert.equal(untitled.title, '')
 })
 
 test('analyze stays conservative when availability cannot be enumerated', () => {

@@ -670,6 +670,43 @@ await test('compactionDiagnostic explains which threshold actually binds', () =>
   assert.match(dropped.reason, /no routed provider/)
 })
 
+await test('appliesTo gates the patch per agent so delegated sessions can opt out', async () => {
+  class Engine {
+    async summarize() { return { summary: 'original' } }
+    // The original trigger reports the config it actually ran under.
+    async compactIfNeeded() { return { seen: this.config } }
+  }
+  const engine = new Engine()
+  engine.config = { base: true }
+  const seenAgents = []
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    appliesTo(agent) { seenAgents.push(agent?.kind); return agent?.kind !== 'child' },
+    sessionIdFor() { return 's1' },
+    nodesFor() { return [] },
+    allowModelFallback() { return true },
+    async engineConfigFor() { return { ours: true } },
+  })
+  assert.equal(handle.installed, true)
+  // Child: appliesTo false -> no config swap, shipped trigger runs untouched.
+  const childOut = await engine.compactIfNeeded({ kind: 'child' }, 'pressure', undefined)
+  assert.deepEqual(childOut.seen, { base: true }, 'no config swap for the excluded child')
+  // Root: appliesTo true -> our fragment is installed for the duration.
+  const rootOut = await engine.compactIfNeeded({ kind: 'root' }, 'pressure', undefined)
+  assert.equal(rootOut.seen.ours, true, 'root agent runs under OUR config fragment')
+  assert.deepEqual(engine.config, { base: true }, 'config restored after call')
+  assert.deepEqual(seenAgents, ['child', 'root'], 'appliesTo was consulted with the agent on each call')
+  handle.restore()
+})
+
+await test('index.js wires the delegated soft-compaction opt-in into appliesTo', () => {
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  assert.match(source, /appliesTo\(agent\)\s*\{/, 'patch host must expose appliesTo(agent)')
+  assert.match(source, /softCompactionAllowed\(\{[\s\S]*?compactDelegatedSessions/,
+    'appliesTo must consult softCompactionAllowed with the compactDelegatedSessions flag')
+})
+
 await test('the compaction service is resolved via ctx.get, not bare ctx.compaction', () => {
   // `compaction` is not declared in this row's inject list. A bare
   // `ctx.compaction` throws "cannot get property without inject", which used to

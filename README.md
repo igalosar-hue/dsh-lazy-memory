@@ -249,11 +249,19 @@ updated on each pre-step. `scope: 'permanent'` (global) memory and pinned nodes 
 never flagged. The report never deletes anything automatically; removal is always explicit.
 
 The **Memory GUI** (conversation view → Memory tab) shows this report alongside scope and
-index diagnostics. The node browser is a compact grid of small color-coded squares:
-a fixed 7 rows, columns growing to the right with a horizontal scrollbar, so node count
-never increases the panel height. **Color blocks by** switches the encoding between value,
-tier and scope; hovering or focusing a square reveals a full quick-info tooltip. Selecting
-a square enables interactive actions in the detail card:
+index diagnostics. Panels read top to bottom in order of what you came for: Overview,
+then the node browser and its detail card side by side (the detail card is sticky on wide
+viewports), then Maintenance, then the raw L0 index text.
+
+The node browser is a compact grid of small color-coded squares: a fixed 7 rows, columns
+growing to the right with a horizontal scrollbar, so node count never increases the panel
+height. **Color blocks by** switches the encoding between value, tier and scope; hovering
+or focusing a square reveals a full quick-info tooltip. A square that is not in the
+injected index is dimmed rather than hidden, so "stored but not injected" is visible at a
+glance, and the legend names the tier colors and that dimming rule instead of leaving the
+meaning in a tooltip. The Overview card draws the tier split twice — once by node count and
+once, as a thin bar, by stored body tokens — because counts alone hide how much of the
+budget a tier costs. Selecting a square enables interactive actions in the detail card:
 **Pin/Unpin** toggles the pinned flag, **Make global / Make session-only** toggles the node's
 scope between `permanent` (visible and injectable in every session and workspace, and
 exempt from expiry) and `session`, and **Delete** removes the node after a confirmation.
@@ -262,6 +270,11 @@ model-facing tools — a session can only act on nodes in its own space (plus
 permanent/global nodes), never another workspace session's memory. The HTTP route is
 authenticated through the connection service exactly like the state route. `swap` and
 `promote` actions are also available through the route for parity with the CLI.
+
+The Maintenance card renders one chip per audit category, and a non-zero finding is
+tinted with the error color, so an orphan or a cycle is visible without reading a
+sentence. Each chip's category expands into the node list with inline Pin/Delete, plus the
+per-session owner list and the expiry preview/apply controls.
 
 At load time `maintenanceOnLoad` (default true) logs the same report when there is
 something to say, and only the first three lines.
@@ -410,7 +423,8 @@ compaction reuses the host's summarizer and never uses `provider` / `model`.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `distillOnTurnEnd` | `true` | Distil at turn end |
-| `distillDelegatedSessions` | `false` | Also distil subagent sessions |
+| `distillDelegatedSessions` | `true` | Also distil subagent sessions. Children inherit the parent's cwd, so their nodes land in the **shared workspace space** and are visible to the parent as workspace memory — they do not stay private to the child |
+| `delegatedMinImportance` | `1` | Value bucket (0-3) a delegated turn must reach to produce a node; lower-scoring child turns are skipped to keep the shared index clean. Root turns are never filtered |
 | `distillMode` | `'rules'` | `rules` | `hybrid` | `model` |
 | `distillRuleMinChars` | `80` | `hybrid` threshold below which the model is called |
 | `provider` / `model` | `''` | Distillation route; empty follows the session. **Not used by compaction** |
@@ -479,7 +493,8 @@ compaction reuses the host's summarizer and never uses `provider` / `model`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `softCompaction` | `false` | Install the `summarize()` replacement |
+| `softCompaction` | `false` | Install the `summarize()` replacement (root sessions) |
+| `compactDelegatedSessions` | `false` | Separate opt-in to apply the soft-compaction patch inside subagent sessions. Off by default because the child trigger/window path is not yet verified live; a child uses shipped compaction until enabled |
 | `compactStoreRegion` | `true` | Persist the discarded region as a node |
 | `compactOwnTrigger` | `true` | Also supply the compaction engine's pressure policy |
 | `compactThresholdRatio` | `0.6` | Threshold as a fraction of the window |
@@ -660,8 +675,9 @@ retainTokens    = floor((window − used) × retainRatio)
 kept at or below `ratio − 0.01` because the engine rejects
 `retainTokens >= thresholdTokens`.
 
-Both `softCompaction` and every `compact*` threshold are volatile. There is no third
-compaction flag — `softCompaction` plus the `compact*` family is the whole surface.
+Both `softCompaction` and every `compact*` threshold are volatile. The only extra
+flag is `compactDelegatedSessions`, a separate opt-in for subagent sessions;
+`softCompaction` plus the `compact*` family covers root sessions.
 
 ---
 

@@ -111,6 +111,8 @@ const TEXT = {
     maxBodyTokensPerStepHint: 'Hard cap on memory body text loaded in one step.',
     softCompaction: 'Use memory-native compaction',
     softCompactionHint: 'Temporarily replaces compaction-basic\'s summary step: no extra model call, restored automatically when disabled.',
+    compactDelegatedSessions: 'Soft-compact subagent sessions',
+    compactDelegatedSessionsHint: 'Separate opt-in. Off by default: a child that hits its context limit uses shipped compaction until the child trigger path is verified live.',
     compactStoreRegion: 'Remember discarded regions',
     compactStoreRegionHint: 'Save the region compaction removes as a memory node, so nothing is lost.',
     compactFallbackToModel: 'Compaction: allow the LLM when memory is thin',
@@ -155,7 +157,9 @@ const TEXT = {
     distillOnTurnEnd: 'Distil every finished turn',
     distillOnTurnEndHint: 'Runs in the background after the turn closes; it never delays the turn.',
     distillDelegatedSessions: 'Distil subagent sessions',
-    distillDelegatedSessionsHint: 'Their blocks stay inside their own sessions.',
+    distillDelegatedSessionsHint: 'On by default. Children inherit this workspace, so their nodes go into the SHARED folder space and are visible to the parent as workspace memory — they do not stay private to the child.',
+    delegatedMinImportance: 'Subagent memory: minimum value (0-3)',
+    delegatedMinImportanceHint: 'Skip a child turn whose distilled value is below this bucket. Keeps trivial turns out of the shared index.',
     minTurnChars: 'Skip turns shorter than this',
     minTurnCharsHint: 'Characters of session log. 0 distils every turn.',
     injectEnabled: 'Render the active set into the next step',
@@ -198,6 +202,12 @@ const TEXT = {
     viewLoading: 'Loading memory…',
     viewOverview: 'Overview',
     viewNodes: '{count} nodes · {blocks} blocks · {pinned} pinned',
+    viewNodesTokens: '{tokens} tokens stored',
+    viewTokensPerTier: 'Tokens per tier',
+    viewTokensPerTierLegend: 'thin bar = body tokens per tier · {tokens} stored',
+    viewColIndex: 'Index',
+    viewInIndex: 'injected',
+    viewNotInIndex: 'not injected',
     viewIndexLine: 'index {lines}/{maxNodes} lines · {tokens}/{maxTokens} tokens · {hidden} hidden',
     viewRegimeCold: 'cold start',
     viewRegimeSteady: 'steady',
@@ -212,15 +222,10 @@ const TEXT = {
     viewBudgets: 'trace {trace}/{traceMax} nodes in window · recalls {recalls}/{max} · step {step}',
     viewSessionLookups: 'session lookups: recall {recall} · search {search} · trace {trace}',
     viewTable: 'Memory nodes',
-    viewColId: 'ID',
     viewColTier: 'Tier',
     viewColValue: 'Value',
-    viewColImp: 'Imp',
-    viewColPin: 'Pin',
     viewColScope: 'Scope',
-    viewColAbstract: 'Abstract',
     viewColTags: 'Tags',
-    viewColAge: 'Age',
     viewScopeOwn: 'own',
     viewScopeWorkspace: 'shared',
     viewScopeGlobal: 'global',
@@ -228,16 +233,16 @@ const TEXT = {
     viewDetailSignals: 'access {access} · miss {miss} · inject {inject}',
     viewMaintenance: 'Maintenance',
     viewMaintenanceNone: 'No maintenance data available.',
-    viewMaintenanceRun: 'Run check',
-    viewMaintenanceCounts: 'nodes {nodes} · orphans {orphans} ({protected} protected) · prune {prune} · stale-session {stale} · dangling {dangling} · cycles {cycles}',
-    viewMaintenanceHint: 'Audit report. Expand a category to act on its nodes; Pin protects, Delete prunes. Re-run re-audits after changes.',
-    viewMaintPrune: 'Prune candidates',
+    viewMaintenanceHint: 'Expand a category to act on its nodes: Pin protects, Delete prunes.',
+    viewMaintNodes: 'nodes',
+    viewMaintPrune: 'prune',
     viewMaintOrphans: 'Orphans',
     viewMaintStale: 'Stale sessions',
     viewMaintProtected: 'Protected orphans',
     viewMaintDangling: 'Dangling links',
     viewMaintCycles: 'Cycles',
     viewMaintOwners: 'Sessions with memory',
+    viewMaintOwnerId: 'id: {id}',
     viewMaintOwnerRetired: 'retired',
     viewMaintOwnerMissing: 'not in storage',
     viewMaintRetire: 'Retire',
@@ -261,7 +266,6 @@ const TEXT = {
     viewActionConfirm: 'Delete {id}? This cannot be undone.',
     viewActionDone: 'Done: {text}',
     viewActionFailed: 'Action failed: {error}',
-    viewActionBusy: 'Working…',
     viewTierShort: 'short',
     viewTierLong: 'long',
     viewTierArchived: 'archived',
@@ -279,8 +283,8 @@ const TEXT = {
     viewColorValue: 'Value',
     viewColorTier: 'Tier',
     viewColorScope: 'Scope',
-    viewColorLegend: 'green short · yellow long · grey archived · 🌐 global',
-    viewColorLegendTitle: 'Default color = tier. The globe marks a global (permanent) node; hover any square for details.',
+    viewColorLegend: 'blue short · amber long · grey archived · 🌐 global',
+    viewColorLegendTitle: 'Default color = tier. A dimmed square is not in the injected index; 🌐 marks a global (permanent) node. Hover any square for details.',
     viewFilterAll: 'All',
     viewSortValue: 'Value',
     viewSortAge: 'Newest',
@@ -397,6 +401,8 @@ const TEXT = {
     maxBodyTokensPerStepHint: '一步内可加载记忆正文的硬上限。',
     softCompaction: '使用记忆原生压缩',
     softCompactionHint: '临时替换 compaction-basic 的摘要步骤：不额外调用模型，禁用后自动恢复。',
+    compactDelegatedSessions: '对子代理会话启用记忆原生压缩',
+    compactDelegatedSessionsHint: '独立开关，默认关闭：子代理触发上下文压缩时先沿用宿主默认压缩，待子会话触发路径验证后再开启。',
     compactStoreRegion: '记住被丢弃的区段',
     compactStoreRegionHint: '把压缩移除的区段存成记忆节点，避免丢失。',
     compactFallbackToModel: '压缩：记忆不足时允许调用模型',
@@ -441,7 +447,9 @@ const TEXT = {
     distillOnTurnEnd: '每个 turn 结束后自动蒸馏',
     distillOnTurnEndHint: '在 turn 收尾后于后台运行，不会拖慢这一个 turn。',
     distillDelegatedSessions: '同时蒸馏子代理会话',
-    distillDelegatedSessionsHint: '它们的记忆块只留在各自会话里。',
+    distillDelegatedSessionsHint: '默认开启。子代理继承当前工作区，记忆节点写入共享目录空间，父代理会以工作区记忆的形式看到；不会只留在子会话里。',
+    delegatedMinImportance: '子代理记忆最低价值（0-3）',
+    delegatedMinImportanceHint: '低于该价值档位的子代理 turn 不生成节点，避免琐碎内容污染共享索引。',
     minTurnChars: '跳过短于该长度的 turn',
     minTurnCharsHint: '以会话日志字符计，0 表示每轮都蒸馏。',
     injectEnabled: '把当前集合渲染进下一步',
@@ -484,6 +492,12 @@ const TEXT = {
     viewLoading: '正在加载记忆…',
     viewOverview: '概览',
     viewNodes: '{count} 个节点 · {blocks} 个块 · {pinned} 个置顶',
+    viewNodesTokens: '正文共 {tokens} tokens',
+    viewTokensPerTier: '各层 token 占用',
+    viewTokensPerTierLegend: '细条 = 各层正文 token 占比 · 共 {tokens}',
+    viewColIndex: '索引',
+    viewInIndex: '已注入',
+    viewNotInIndex: '未注入',
     viewIndexLine: '索引 {lines}/{maxNodes} 行 · {tokens}/{maxTokens} tokens · 隐藏 {hidden}',
     viewRegimeCold: '冷启动',
     viewRegimeSteady: '稳定',
@@ -498,15 +512,10 @@ const TEXT = {
     viewBudgets: '本窗口追溯 {trace}/{traceMax} 节点 · 召回 {recalls}/{max} · 步 {step}',
     viewSessionLookups: '本会话查找：召回 {recall} · 搜索 {search} · 追溯 {trace}',
     viewTable: '记忆节点',
-    viewColId: 'ID',
     viewColTier: '层',
     viewColValue: '价值',
-    viewColImp: '重要度',
-    viewColPin: '置顶',
     viewColScope: '作用域',
-    viewColAbstract: '摘要',
     viewColTags: '标签',
-    viewColAge: '年龄',
     viewScopeOwn: '本会话',
     viewScopeWorkspace: '共享',
     viewScopeGlobal: '全局',
@@ -514,9 +523,8 @@ const TEXT = {
     viewDetailSignals: '访问 {access} · 未命中 {miss} · 注入 {inject}',
     viewMaintenance: '维护检查',
     viewMaintenanceNone: '暂无维护数据。',
-    viewMaintenanceRun: '运行检查',
-    viewMaintenanceCounts: '节点 {nodes} · 孤立 {orphans}（受保护 {protected}）· 可清理 {prune} · 陈旧会话 {stale} · 悬空 {dangling} · 环 {cycles}',
-    viewMaintenanceHint: '审计报告；展开分类即可操作节点：固定可保护节点，删除可清理。修改后可重新审计。',
+    viewMaintenanceHint: '审计报告：展开分类即可操作节点；固定可保护，删除可清理。',
+    viewMaintNodes: '节点',
     viewMaintPrune: '可清理候选',
     viewMaintOrphans: '孤立节点',
     viewMaintStale: '陈旧会话',
@@ -524,6 +532,7 @@ const TEXT = {
     viewMaintDangling: '悬空链接',
     viewMaintCycles: '循环',
     viewMaintOwners: '有记忆的会话',
+    viewMaintOwnerId: 'ID：{id}',
     viewMaintOwnerRetired: '已退役',
     viewMaintOwnerMissing: '不在存储中',
     viewMaintRetire: '退役',
@@ -547,7 +556,6 @@ const TEXT = {
     viewActionConfirm: '删除 {id}？此操作无法撤销。',
     viewActionDone: '完成：{text}',
     viewActionFailed: '操作失败：{error}',
-    viewActionBusy: '处理中…',
     viewTierShort: '短期',
     viewTierLong: '长期',
     viewTierArchived: '归档',
@@ -565,8 +573,8 @@ const TEXT = {
     viewColorValue: '价值',
     viewColorTier: '层级',
     viewColorScope: '作用域',
-    viewColorLegend: '绿=短期 · 黄=长期 · 灰=归档 · 🌐=全局',
-    viewColorLegendTitle: '默认按层级着色；🌐 表示全局（永久）节点；悬停方块查看详情。',
+    viewColorLegend: '蓝=短期 · 黄=长期 · 灰=归档 · 🌐=全局',
+    viewColorLegendTitle: '默认按层级着色；方块变暗表示未进入注入索引；🌐 表示全局（永久）节点；悬停方块查看详情。',
     viewFilterAll: '全部',
     viewSortValue: '价值',
     viewSortAge: '最新',
@@ -597,6 +605,7 @@ const TEXT = {
 const FIELDS = [
   { group: 'groupLLM', key: 'distillOnTurnEnd', kind: 'boolean' },
   { group: 'groupLLM', key: 'distillDelegatedSessions', kind: 'boolean' },
+  { group: 'groupLLM', key: 'delegatedMinImportance', kind: 'select', options: [0, 1, 2, 3] },
   { group: 'groupLLM', key: 'distillMode', kind: 'select', options: ['rules', 'hybrid', 'model'] },
   { group: 'groupLLM', key: 'distillRuleMinChars', kind: 'number', min: 0 },
   { group: 'groupLLM', key: 'minTurnChars', kind: 'number' },
@@ -623,6 +632,7 @@ const FIELDS = [
   { group: 'groupTrace', key: 'fullScanPredictedMin', kind: 'select', options: [0, 1, 2, 3] },
   { group: 'groupTrace', key: 'fullScanDesireMin', kind: 'select', options: [0, 1, 2, 3] },
   { group: 'groupSoft', key: 'softCompaction', kind: 'boolean' },
+  { group: 'groupSoft', key: 'compactDelegatedSessions', kind: 'boolean' },
   { group: 'groupSoft', key: 'compactStoreRegion', kind: 'boolean' },
   { group: 'groupSoft', key: 'compactOwnTrigger', kind: 'boolean' },
   { group: 'groupSoft', key: 'compactThresholdRatio', kind: 'number', step: 0.05, min: 0.05, max: 0.98 },
@@ -706,9 +716,26 @@ const VIEW_CSS = `
 .lm-btn { border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); border-radius: 6px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 .lm-btn:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-1); }
 .lm-btn:disabled { opacity: 0.5; cursor: default; }
-.lm-btn-danger { color: var(--dsw-alias-label-danger, #d13438); }
+/* The theme defines no danger label token: the old rule fell back to a hard-coded red that ignored dark mode. */
+.lm-btn-danger { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent); }
+.lm-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent); }
+/* One focus treatment for every interactive control in the panel. */
+.lm-root button:focus-visible, .lm-root input:focus-visible, .lm-root select:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
 .lm-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.lm-card { border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--dsw-alias-bg-layer-1); }
+.lm-card { border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--dsw-alias-bg-layer-2); box-shadow: var(--dsw-shadow-lv1); }
+/* Node browser and detail sit side by side once the column is wide enough. */
+.lm-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@media (min-width: 980px) {
+  .lm-split { grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); align-items: start; }
+  .lm-card-detail { position: sticky; top: 8px; }
+}
+/* Overview splits into the tier picture and the diagnostics that explain it. */
+.lm-ovgrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px 18px; }
+@media (min-width: 640px) { .lm-ovgrid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+.lm-ovcol { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lm-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--dsw-alias-label-tertiary); margin-top: 6px; }
+.lm-legend b { color: var(--dsw-alias-label-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+.lm-bars-thin { height: 5px; border-radius: 3px; margin-top: 4px; opacity: 0.65; }
 /* Card headers get a real boundary so stacked panels read as distinct surfaces. */
 .lm-card-title { font-weight: 600; font-size: 12px; color: var(--dsw-alias-label-secondary); display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 6px; border-bottom: 0.5px solid var(--dsw-alias-border-l4); }
 .lm-card-title::before { content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--dsw-alias-brand-primary); margin-right: -2px; flex: none; }
@@ -729,42 +756,47 @@ const VIEW_CSS = `
 .lm-filters input, .lm-filters select { font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
 .lm-filters input { flex: 1 1 140px; min-width: 100px; }
 .lm-grid { display: grid; grid-template-rows: repeat(7, 30px); grid-auto-flow: column; grid-auto-columns: 30px; gap: 3px; width: 100%; overflow-x: auto; overflow-y: hidden; padding: 2px 2px 6px; }
-.lm-card-node { cursor: pointer; width: 30px; height: 30px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); padding: 0; box-shadow: inset 0 0 0 1px var(--dsw-alias-bg-base); }
-.lm-card-node:hover { border-color: var(--dsw-alias-brand-primary); transform: scale(1.08); }
+.lm-card-node { cursor: pointer; width: 30px; height: 30px; border-radius: var(--dsw-radius-xs); border: 0.5px solid var(--dsw-alias-border-l4); padding: 0; transition: transform 0.12s ease, box-shadow 0.12s ease; }
+.lm-card-node:hover { transform: scale(1.08); box-shadow: 0 0 0 1.5px var(--dsw-alias-brand-primary); }
 .lm-card-node:focus-visible { outline: 1px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
-.lm-card-node-selected { border: 2px solid var(--dsw-alias-brand-primary); box-shadow: inset 0 0 0 1px var(--dsw-alias-bg-base), 0 0 0 2px var(--dsw-alias-brand-primary); }
+/* Out-of-index nodes stay visible but recede: dimmed means "not injected". */
+.lm-card-node-out { opacity: 0.42; }
+/* A ring, not a thicker border, so selecting never changes the square's size. */
+.lm-card-node-selected { box-shadow: 0 0 0 2px var(--dsw-alias-bg-layer-2), 0 0 0 3.5px var(--dsw-alias-brand-primary); }
+@media (prefers-reduced-motion: reduce) { .lm-card-node { transition: none; } .lm-card-node:hover { transform: none; } }
 .lm-block-value-0 { background: var(--dsw-alias-label-tertiary); }
 .lm-block-value-1 { background: var(--dsw-alias-brand-primary); }
 .lm-block-value-2 { background: var(--dsw-alias-state-warn-primary); }
 .lm-block-value-3 { background: var(--dsw-alias-state-error-primary, var(--dsw-alias-state-warn-primary)); }
-.lm-block-tier-short { background: var(--dsw-alias-state-success-primary, #22c55e); }
-.lm-block-tier-long { background: var(--dsw-alias-state-warn-primary, #eab308); }
-.lm-block-tier-archived { background: var(--dsw-alias-label-tertiary, #6b7280); opacity: 0.7; }
+/* Tier colours are one language: short/long/archived match the bar, the dots and the pills. */
+.lm-block-tier-short { background: var(--dsw-alias-brand-primary); }
+.lm-block-tier-long { background: var(--dsw-alias-state-warn-primary); }
+.lm-block-tier-archived { background: var(--dsw-alias-label-tertiary); opacity: 0.7; }
 .lm-block-scope-own { background: var(--dsw-alias-brand-primary); }
 .lm-block-scope-workspace { background: var(--dsw-alias-state-warn-primary); }
 .lm-block-scope-global { background: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
 .lm-block-global { position: relative; }
 .lm-global-glyph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; pointer-events: none; text-shadow: 0 0 2px var(--dsw-alias-bg-base); }
 .lm-more { font-size: 11px; color: var(--dsw-alias-label-tertiary); padding: 4px 2px; }
-.lm-pill { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); }
-.lm-pill-short { color: var(--dsw-alias-brand-primary); }
-.lm-pill-long { color: var(--dsw-alias-state-warn-primary); }
-.lm-pill-archived { color: var(--dsw-alias-label-tertiary); }
-.lm-pin { color: var(--dsw-alias-state-warn-primary); }
-.lm-tag { display: inline-block; margin-right: 4px; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
-.lm-scope { display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 11px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); }
-.lm-scope-own { color: var(--dsw-alias-brand-primary); }
-.lm-scope-workspace { color: var(--dsw-alias-state-warn-primary); }
-.lm-scope-global { color: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
-.lm-external { margin-left: 4px; font-size: 10px; color: var(--dsw-alias-label-tertiary); }
 .lm-maint-groups { display: flex; flex-wrap: wrap; gap: 4px; }
 .lm-maint-group { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .lm-maint-list { font-size: 11px; color: var(--dsw-alias-label-secondary); max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
 .lm-maint-item { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-family: monospace; }
-.lm-maint-gc { display: flex; flex-direction: column; gap: 4px; border-top: 0.5px solid var(--dsw-alias-border-l4); padding-top: 6px; }
-.lm-detail { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 12px; }
-.lm-detail dt { color: var(--dsw-alias-label-secondary); }
-.lm-detail dd { margin: 0; word-break: break-word; }
+.lm-maint-gc { display: flex; flex-direction: column; gap: 4px; border-top: 0.5px solid var(--dsw-alias-border-l3); padding-top: 6px; }
+/* One chip per audit category, so a non-zero count is visible at a glance. */
+.lm-mchips { display: flex; flex-wrap: wrap; gap: 5px; }
+.lm-mchip { border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 999px; padding: 1px 8px; font-size: 11px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
+.lm-mchip b { color: var(--dsw-alias-label-primary); font-weight: 600; }
+.lm-mchip-hot { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); }
+.lm-mchip-hot b { color: var(--dsw-alias-state-error-primary); }
+/* Detail metrics: label whispers, value speaks. */
+.lm-metrics { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.lm-metric { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.lm-metric > span { color: var(--dsw-alias-label-secondary); }
+.lm-metric > b { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; word-break: break-word; }
+/* Footer actions: destructive control is separated from the safe ones. */
+.lm-actions-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 8px; border-top: 0.5px solid var(--dsw-alias-border-l3); }
+.lm-actions-footer .lm-push { margin-left: auto; }
 .lm-body { white-space: pre-wrap; font-family: inherit; background: var(--dsw-alias-bg-base); border-radius: 6px; padding: 8px; max-height: 200px; overflow: auto; }
 .lm-hint { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
 .lm-err { color: var(--dsw-alias-state-error-primary); font-size: 12px; }
@@ -1073,84 +1105,110 @@ function regimeLabel(t, regime) {
 }
 
 /** Render one tier bar segment. */
-function TierBar({ t, tiers, total }) {
+function TierBar({ t, tiers, tokens, total, tokenTotal }) {
   const h = React.createElement
   const parts = [
-    { key: 'short', cls: 'lm-bar-short', count: tiers.short ?? 0 },
-    { key: 'long', cls: 'lm-bar-long', count: tiers.long ?? 0 },
-    { key: 'archived', cls: 'lm-bar-archived', count: tiers.archived ?? 0 },
+    { key: 'short', cls: 'lm-bar-short', dot: 'lm-dot-short', count: tiers.short ?? 0 },
+    { key: 'long', cls: 'lm-bar-long', dot: 'lm-dot-long', count: tiers.long ?? 0 },
+    { key: 'archived', cls: 'lm-bar-archived', dot: 'lm-dot-archived', count: tiers.archived ?? 0 },
   ]
-  return h('div', { className: 'lm-bars', role: 'img', 'aria-label': t('viewOverview') },
-    parts.map(part => part.count > 0
-      ? h('div', {
-        key: part.key,
-        className: part.cls,
-        style: { width: `${total > 0 ? (part.count / total) * 100 : 0}%` },
-        title: `${t(`viewTier${part.key.charAt(0).toUpperCase()}${part.key.slice(1)}`)}: ${part.count}`,
-      })
-      : null))
+  const labelOf = (part) => t(`viewTier${part.key.charAt(0).toUpperCase()}${part.key.slice(1)}`)
+  const share = (count, sum) => `${sum > 0 ? (count / sum) * 100 : 0}%`
+  return h(React.Fragment, null,
+    h('div', { className: 'lm-bars', role: 'img', 'aria-label': t('viewOverview') },
+      parts.map(part => part.count > 0
+        ? h('div', {
+          key: part.key,
+          className: part.cls,
+          style: { width: share(part.count, total) },
+          title: `${labelOf(part)}: ${part.count}`,
+        })
+        : null)),
+    // The same split again by stored body size: counts alone hide how much of
+    // the budget a tier actually costs.
+    tokenTotal > 0
+      ? h('div', { className: 'lm-bars lm-bars-thin', role: 'img', 'aria-label': t('viewTokensPerTier') },
+        parts.map(part => (tokens?.[part.key] ?? 0) > 0
+          ? h('div', {
+            key: part.key,
+            className: part.cls,
+            style: { width: share(tokens[part.key], tokenTotal) },
+            title: `${labelOf(part)}: ${tokens[part.key]} tokens`,
+          })
+          : null))
+      : null,
+    // A legend the eye can read, instead of the meaning living only in a title.
+    h('div', { className: 'lm-legend' },
+      parts.map(part => h('span', { key: part.key },
+        h('span', { className: `lm-dot ${part.dot}`, 'aria-hidden': true }),
+        labelOf(part), ' ',
+        h('b', null, part.count)))),
+    h('div', { className: 'lm-legend' }, t('viewTokensPerTierLegend', { tokens: tokenTotal })))
 }
 
 /** Overview card: tier distribution, index budget and lookup budgets. */
 function OverviewCard({ t, state }) {
   const h = React.createElement
   const tiers = state.tiers ?? {}
+  const tokens = state.tierTokens ?? {}
   const total = state.totals?.nodes ?? 0
-  const tierLine = ['short', 'long', 'archived'].map((tier) => {
-    const label = t(`viewTier${tier.charAt(0).toUpperCase()}${tier.slice(1)}`)
-    return `${label} ${tiers[tier] ?? 0}`
-  }).join(' · ')
+  const tokenTotal = state.totals?.tokens ?? 0
   return h('section', { className: 'lm-card' },
     h('div', { className: 'lm-card-title' }, t('viewOverview'),
       h('span', { className: 'lm-hint' }, t('viewMode', { mode: modeLabel(t, state.settings?.distillMode ?? 'rules') }))),
-    h(TierBar, { t, tiers, total }),
-    h('div', { className: 'lm-stats' },
-      h('span', { className: 'lm-chip' }, t('viewNodes', {
-        count: total,
-        blocks: state.totals?.blocks ?? 0,
-        pinned: state.totals?.pinned ?? 0,
-      })),
-      h('span', { className: 'lm-chip' }, tierLine)),
-    h('div', { className: 'lm-hint' }, t('viewIndexLine', {
-      lines: state.index?.lines ?? 0,
-      maxNodes: state.settings?.indexMaxNodes ?? 0,
-      tokens: state.index?.tokens ?? 0,
-      maxTokens: state.settings?.indexMaxTokens ?? 0,
-      hidden: state.index?.hidden ?? 0,
-    })),
-    h('div', { className: 'lm-hint' }, t('viewRegimeLine', {
-      regime: regimeLabel(t, state.index?.regime),
-      cap: state.index?.externalCap ?? 0,
-    })),
-    state.compaction ? h('div', { className: 'lm-hint' },
-      t('viewCompaction', {
-        status: t(state.compaction.softCompaction ? 'viewCompactionOn' : 'viewCompactionOff'),
-        threshold: state.compaction.usable ? state.compaction.thresholdTokens : '—',
-        ratio: state.compaction.effectiveRatio,
-        capNote: state.compaction.capBinds ? t('viewCompactionCapBinds') : '',
-      }),
-      h('br'),
-      t('viewCompactionWindow', {
-        window: state.compaction.contextWindow || '—',
-        headroom: state.compaction.headroom,
-      }),
-      state.compaction.reason ? h(React.Fragment, null,
-        h('br'),
-        t('viewCompactionReason', { reason: state.compaction.reason }),
-      ) : null,
-    ) : null,
-    h('div', { className: 'lm-hint' }, t('viewBudgets', {
-      trace: state.budgets?.traceNodesThisWindow ?? 0,
-      traceMax: state.budgets?.maxTraceNodesPerWindow ?? 0,
-      recalls: state.budgets?.recallsThisWindow ?? 0,
-      max: state.budgets?.maxRecallsPerStep ?? 0,
-      step: state.budgets?.step ?? 0,
-    })),
-    h('div', { className: 'lm-hint' }, t('viewSessionLookups', {
-      recall: state.budgets?.totalLookups?.recalls ?? 0,
-      search: state.budgets?.totalLookups?.search ?? 0,
-      trace: state.budgets?.totalLookups?.trace ?? 0,
-    })))
+    h('div', { className: 'lm-ovgrid' },
+      // Left: the tier picture, which is what the panel is about.
+      h('div', { className: 'lm-ovcol' },
+        h(TierBar, { t, tiers, tokens, total, tokenTotal }),
+        h('div', { className: 'lm-stats' },
+          h('span', { className: 'lm-chip' }, t('viewNodes', {
+            count: total,
+            blocks: state.totals?.blocks ?? 0,
+            pinned: state.totals?.pinned ?? 0,
+          })),
+          h('span', { className: 'lm-chip' }, t('viewNodesTokens', { tokens: tokenTotal })))),
+      // Right: the diagnostics that explain the picture above.
+      h('div', { className: 'lm-ovcol' },
+        h('div', { className: 'lm-hint' }, t('viewIndexLine', {
+          lines: state.index?.lines ?? 0,
+          maxNodes: state.settings?.indexMaxNodes ?? 0,
+          tokens: state.index?.tokens ?? 0,
+          maxTokens: state.settings?.indexMaxTokens ?? 0,
+          hidden: state.index?.hidden ?? 0,
+        })),
+        h('div', { className: 'lm-hint' }, t('viewRegimeLine', {
+          regime: regimeLabel(t, state.index?.regime),
+          cap: state.index?.externalCap ?? 0,
+        })),
+        state.compaction ? h('div', { className: 'lm-hint' },
+          t('viewCompaction', {
+            status: t(state.compaction.softCompaction ? 'viewCompactionOn' : 'viewCompactionOff'),
+            threshold: state.compaction.usable ? state.compaction.thresholdTokens : '—',
+            ratio: state.compaction.effectiveRatio,
+            capNote: state.compaction.capBinds ? t('viewCompactionCapBinds') : '',
+          }),
+          h('br'),
+          t('viewCompactionWindow', {
+            window: state.compaction.contextWindow || '—',
+            headroom: state.compaction.headroom,
+          }),
+          state.compaction.reason ? h(React.Fragment, null,
+            h('br'),
+            t('viewCompactionReason', { reason: state.compaction.reason }),
+          ) : null,
+        ) : null,
+        h('div', { className: 'lm-hint' }, t('viewBudgets', {
+          trace: state.budgets?.traceNodesThisWindow ?? 0,
+          traceMax: state.budgets?.maxTraceNodesPerWindow ?? 0,
+          recalls: state.budgets?.recallsThisWindow ?? 0,
+          max: state.budgets?.maxRecallsPerStep ?? 0,
+          step: state.budgets?.step ?? 0,
+        })),
+        h('div', { className: 'lm-hint' }, t('viewSessionLookups', {
+          recall: state.budgets?.totalLookups?.recalls ?? 0,
+          search: state.budgets?.totalLookups?.search ?? 0,
+          trace: state.budgets?.totalLookups?.trace ?? 0,
+        })))))
 }
 
 /**
@@ -1237,7 +1295,7 @@ function NodesTable({ t, state, selectedId, onSelect }) {
       h('span', { className: 'lm-hint' }, t('viewShown', { shown: shown.length, total: all.length }))),
     h('div', { className: 'lm-grid' }, shown.map(node => h('div', {
       key: node.id,
-      className: `lm-card-node ${colorClassOf(node)}${node.scope === 'permanent' ? ' lm-block-global' : ''}${node.id === selectedId ? ' lm-card-node-selected' : ''}`,
+      className: `lm-card-node ${colorClassOf(node)}${node.scope === 'permanent' ? ' lm-block-global' : ''}${node.inIndex === false ? ' lm-card-node-out' : ''}${node.id === selectedId ? ' lm-card-node-selected' : ''}`,
       tabIndex: 0,
       role: 'button',
       title: tooltipOf(node),
@@ -1262,33 +1320,40 @@ function NodesTable({ t, state, selectedId, onSelect }) {
 function DetailCard({ t, node, sessionId, onAction, actionBusy }) {
   const h = React.createElement
   if (node === undefined || node === null) {
-    return h('section', { className: 'lm-card' },
+    // Same shell as the populated card so the empty state keeps the split
+    // layout and the accent border instead of collapsing to a plain panel.
+    return h('section', { className: 'lm-card lm-card-detail' },
       h('div', { className: 'lm-card-title' }, t('viewDetail')),
       h('p', { className: 'lm-empty' }, t('viewDetailNone')))
   }
   const source = node.source !== null && typeof node.source === 'object' ? node.source : null
+  const origin = node.origin ?? 'own'
+  const originLabel = t(`viewScope${origin.charAt(0).toUpperCase()}${origin.slice(1)}`)
+  // One label/value row per metric: the label whispers, the value carries.
+  const metric = (key, label, value) => h('div', { className: 'lm-metric', key },
+    h('span', null, label), h('b', null, value))
   return h('section', { className: 'lm-card lm-card-detail' },
     h('div', { className: 'lm-card-title' }, t('viewDetail'), h('span', { className: 'lm-hint' }, node.id)),
-    h('dl', { className: 'lm-detail' },
-      h('dt', null, t('viewColTier')), h('dd', null, t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`)),
-      h('dt', null, t('viewColScope')), h('dd', null,
-        `${t(`viewScope${(node.origin ?? 'own').charAt(0).toUpperCase()}${(node.origin ?? 'own').slice(1)}`)}${node.external ? ` · ${t('viewExternal')}` : ''}`),
-      h('dt', null, t('viewColValue')), h('dd', null, t('viewDetailMetrics', {
+    h('div', { className: 'lm-metrics' },
+      metric('tier', t('viewColTier'), t(`viewTier${node.tier.charAt(0).toUpperCase()}${node.tier.slice(1)}`)),
+      metric('scope', t('viewColScope'), `${originLabel}${node.external ? ` · ${t('viewExternal')}` : ''}`),
+      metric('value', t('viewColValue'), t('viewDetailMetrics', {
         value: node.value ?? 0,
         imp: node.importance ?? 0,
         pin: node.pinned ? t('viewPinned') : t('viewUnpinned'),
       })),
-      h('dt', null, t('viewDetailSignals')), h('dd', null, t('viewDetailSignals', {
+      metric('signals', t('viewDetailSignals'), t('viewDetailSignals', {
         access: node.accessCount ?? 0,
         miss: node.missCount ?? 0,
         inject: node.injectCount ?? 0,
       })),
-      source === null ? null : [h('dt', { key: 'src' }, t('viewDetailSource', { from: source.fromSeq, to: source.toSeq })), h('dd', { key: 'srcv' }, source.sessionId)],
-      (node.tags ?? []).length > 0 ? [h('dt', { key: 'tags' }, t('viewColTags')), h('dd', { key: 'tagsv' }, node.tags.join(', '))] : null),
+      metric('index', t('viewColIndex'), node.inIndex === false ? t('viewNotInIndex') : t('viewInIndex')),
+      source === null ? null : metric('source', t('viewDetailSource', { from: source.fromSeq, to: source.toSeq }), source.sessionId),
+      (node.tags ?? []).length > 0 ? metric('tags', t('viewColTags'), node.tags.join(', ')) : null),
     h('div', { className: 'lm-body' }, node.body ?? ''),
     node.bodyTruncated ? h('div', { className: 'lm-hint' }, t('viewBodyTruncated')) : null,
     node.tier === 'archived' ? h('div', { className: 'lm-hint' }, t('viewArchivedHint')) : null,
-    h('div', { className: 'lm-actions' },
+    h('div', { className: 'lm-actions-footer' },
       h('span', { className: 'lm-hint' }, t('viewActions')),
       h('button', {
         type: 'button', className: 'lm-btn', disabled: actionBusy,
@@ -1300,7 +1365,7 @@ function DetailCard({ t, node, sessionId, onAction, actionBusy }) {
         onClick: () => onAction(node.scope === 'permanent' ? 'localize' : 'globalize', node.id),
       }, node.scope === 'permanent' ? t('viewActionLocalize') : t('viewActionGlobalize')),
       h('button', {
-        type: 'button', className: 'lm-btn lm-btn-danger', disabled: actionBusy,
+        type: 'button', className: 'lm-btn lm-btn-danger lm-push', disabled: actionBusy,
         onClick: () => {
           if (typeof window === 'undefined' || window.confirm(t('viewActionConfirm', { id: node.id }))) {
             onAction('forget', node.id, 'node')
@@ -1339,15 +1404,21 @@ function MaintenanceCard({
     counts === undefined || counts === null
       ? h('p', { className: 'lm-empty' }, t('viewMaintenanceNone'))
       : h(React.Fragment, null,
-        h('div', { className: 'lm-stats' }, t('viewMaintenanceCounts', {
-          nodes: counts.nodes ?? 0,
-          orphans: counts.orphans ?? 0,
-          protected: counts.protectedOrphans ?? 0,
-          prune: counts.pruneCandidates ?? 0,
-          stale: counts.staleSessionNodes ?? 0,
-          dangling: counts.dangling ?? 0,
-          cycles: counts.cycles ?? 0,
-        })),
+        // One chip per category: a non-zero audit finding is visible at a
+        // glance instead of hidden inside a single run-on sentence.
+        h('div', { className: 'lm-mchips' },
+          [
+            { key: 'nodes', label: t('viewMaintNodes'), count: counts.nodes ?? 0 },
+            { key: 'orphans', label: t('viewMaintOrphans'), count: counts.orphans ?? 0, hot: true },
+            { key: 'protected', label: t('viewMaintProtected'), count: counts.protectedOrphans ?? 0 },
+            { key: 'prune', label: t('viewMaintPrune'), count: counts.pruneCandidates ?? 0, hot: true },
+            { key: 'stale', label: t('viewMaintStale'), count: counts.staleSessionNodes ?? 0, hot: true },
+            { key: 'dangling', label: t('viewMaintDangling'), count: counts.dangling ?? 0, hot: true },
+            { key: 'cycles', label: t('viewMaintCycles'), count: counts.cycles ?? 0, hot: true },
+          ].map(item => h('span', {
+            key: item.key,
+            className: `lm-mchip${item.hot === true && item.count > 0 ? ' lm-mchip-hot' : ''}`,
+          }, item.label, ' ', h('b', null, item.count)))),
         h('div', { className: 'lm-maint-groups' }, groups.map(group => {
           if (group.ids.length === 0) return null
           const expanded = open === group.key
@@ -1382,7 +1453,7 @@ function MaintenanceCard({
           }, `${t('viewMaintOwners')} (${maintenance.owners.length}) ${open === 'owners' ? '▾' : '▸'}`),
           open === 'owners' ? h('div', { className: 'lm-maint-list' }, maintenance.owners.map(owner =>
             h('div', { key: owner.id, className: 'lm-maint-item' },
-              h('span', null, `${owner.id} · ${owner.nodes} nodes${owner.retired ? ` · ${t('viewMaintOwnerRetired')}` : ''}${owner.missing ? ` · ${t('viewMaintOwnerMissing')}` : ''}`),
+              h('span', null, `${owner.title || owner.id} · ${owner.nodes} nodes${owner.title ? ` · ${t('viewMaintOwnerId', { id: owner.id })}` : ''}${owner.retired ? ` · ${t('viewMaintOwnerRetired')}` : ''}${owner.missing ? ` · ${t('viewMaintOwnerMissing')}` : ''}`),
               h('span', { className: 'lm-actions' },
                 h('button', {
                   type: 'button', className: 'lm-btn', disabled: busy,
@@ -1528,16 +1599,19 @@ function MemoryView(props) {
         ? null
         : h(React.Fragment, null,
         h(OverviewCard, { t, state }),
+        // Browser and detail lead: they are what the panel exists for. The
+        // detail panel is sticky beside the grid on wide viewports.
+        h('div', { className: 'lm-split' },
+          h('section', { className: 'lm-card' },
+            h('div', { className: 'lm-card-title' }, t('viewTable')),
+            h(NodesTable, { t, state, selectedId, onSelect: setSelectedId })),
+          h(DetailCard, {
+            t, node: selected, sessionId, onAction: runAction, actionBusy,
+          })),
         h(MaintenanceCard, {
           t, maintenance: state.maintenance, onAction: runAction,
           onRefresh: () => refresh(true), busy: actionBusy,
           gcPreview, gcBusy, onGCPreview: runGCPreview, onGCApply: runGCApply,
-        }),
-        h('section', { className: 'lm-card' },
-          h('div', { className: 'lm-card-title' }, t('viewTable')),
-          h(NodesTable, { t, state, selectedId, onSelect: setSelectedId })),
-        h(DetailCard, {
-          t, node: selected, sessionId, onAction: runAction, actionBusy,
         }),
         h('section', { className: 'lm-card' },
           h('div', { className: 'lm-card-title' }, t('viewIndex')),

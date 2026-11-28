@@ -202,7 +202,7 @@ check('the page view renders every field and a save control', () => {
   assert(rows.length > 0, 'the page rendered no field rows')
   assert(aria.length === rows.length, `expected ${rows.length} labelled controls, got ${aria.length}`)
   assert(new Set(aria).size === aria.length, 'every control has a distinct label')
-  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '压缩：跳过模型所需的最少节点数', '压缩摘要字符上限', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '按会话分配短期预算', '共享索引：其他会话节点上限', '冷启动：本会话节点上限', '成熟：本会话节点阈值', '冷启动：其他会话上限', '成熟：其他会话上限', '陈旧会话年龄（毫秒）', '每步召回/追溯次数', '提醒周期（步）', '每存储保留的块数', '启用节点过期清理（GC）', 'GC 试运行', 'GC 价值上限', 'GC 单次上限', '启用预算扩展', '扩展：邻居价值门槛', '扩展：邻居数量', '扩展：每步上限', '扩展：正文 token']) {
+  for (const label of ['按 step 分批', '蒸馏方式', '混合模式模型阈值', '每节点步数', '索引 token 预算', '琐碎阈值', '全扫描意愿', '软压缩', '对子代理会话启用记忆原生压缩', '子代理记忆最低价值（0-3）', '压缩：跳过模型所需的最少节点数', '压缩摘要字符上限', '触发窗口比例', '溢出重试次数', '记忆分层（确定性闸门）', '启用确定性闸门', '按会话分配短期预算', '共享索引：其他会话节点上限', '冷启动：本会话节点上限', '成熟：本会话节点阈值', '冷启动：其他会话上限', '成熟：其他会话上限', '陈旧会话年龄（毫秒）', '每步召回/追溯次数', '提醒周期（步）', '每存储保留的块数', '启用节点过期清理（GC）', 'GC 试运行', 'GC 价值上限', 'GC 单次上限', '启用预算扩展', '扩展：邻居价值门槛', '扩展：邻居数量', '扩展：每步上限', '扩展：正文 token']) {
     assert(text.includes(label), `page was missing tiered label "${label}"`)
   }
 })
@@ -296,6 +296,134 @@ check('global nodes render a globe glyph on their square', () => {
     assert(glyphProps.length === 1, `expected exactly one globe glyph, got ${glyphProps.length}`)
     const squareProps = tree.props.find(props => typeof props.className === 'string' && props.className.includes('lm-block-global'))
     assert(squareProps !== undefined, 'global node square was missing the lm-block-global class')
+  } finally {
+    useStateOverrides = null
+    useStateIndex = 0
+  }
+})
+
+check('a square outside the injected index is dimmed, not hidden', () => {
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const base = {
+    ok: true,
+    session: { id: 's3', shortId: 's3', cwd: null },
+    settings: { distillMode: 'rules' },
+    totals: { nodes: 2, blocks: 0, pinned: 0, tokens: 40 },
+    tiers: { short: 1, long: 1, archived: 0 },
+    tierTokens: { short: 10, long: 30, archived: 0 },
+    index: { lines: 1, tokens: 10, hidden: 1, text: '', regime: 'cold', externalCap: 0 },
+    budgets: {},
+    nodes: [
+      {
+        id: 'in1', tier: 'short', value: 2, importance: 2, pinned: false,
+        abstract: 'injected fact', title: '', tags: [], body: 'a', ageMs: 1000,
+        source: null, bodyTruncated: false, inIndex: true, kind: 'fact',
+        scope: 'session', origin: 'own', external: false,
+        accessCount: 0, missCount: 0, injectCount: 0,
+      },
+      {
+        id: 'out1', tier: 'long', value: 1, importance: 1, pinned: false,
+        abstract: 'hidden fact', title: '', tags: [], body: 'b', ageMs: 2000,
+        source: null, bodyTruncated: false, inIndex: false, kind: 'fact',
+        scope: 'session', origin: 'own', external: false,
+        accessCount: 0, missCount: 0, injectCount: 0,
+      },
+    ],
+    blocks: [],
+    maintenance: { counts: {}, pruneCandidates: [], orphans: [], protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [] },
+  }
+  useStateOverrides = [0, base, null, false, null, false, null, null, false]
+  useStateIndex = 0
+  try {
+    const tree = flatten(view.component({ sessionId: 's3' }))
+    const squares = tree.props.filter(props => typeof props.className === 'string' && props.className.includes('lm-card-node'))
+    assert(squares.length === 2, `expected two squares, got ${squares.length}`)
+    const dimmed = squares.filter(props => props.className.includes('lm-card-node-out'))
+    assert(dimmed.length === 1, `expected exactly one dimmed square, got ${dimmed.length}`)
+    // The legend must name the real tier colours and explain the dimming rule.
+    const text = tree.text.join(' ') + ' ' + JSON.stringify(tree.props)
+    assert(text.includes('蓝=短期'), 'legend did not describe the short-tier colour')
+    assert(text.includes('方块变暗'), 'legend did not explain the dimmed-square rule')
+    // Tokens per tier are shown as a real number, not only as a bar width.
+    assert(text.includes('30'), 'the long-tier token count was not rendered')
+  } finally {
+    useStateOverrides = null
+    useStateIndex = 0
+  }
+})
+
+check('the detail card reports whether the node is injected', () => {
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const state = {
+    ok: true,
+    session: { id: 's4', shortId: 's4', cwd: null },
+    settings: { distillMode: 'rules' },
+    totals: { nodes: 1, blocks: 0, pinned: 0, tokens: 5 },
+    tiers: { short: 0, long: 1, archived: 0 },
+    tierTokens: { short: 0, long: 5, archived: 0 },
+    index: { lines: 0, tokens: 0, hidden: 1, text: '', regime: 'cold', externalCap: 0 },
+    budgets: {},
+    nodes: [{
+      id: 'n00009', tier: 'long', value: 1, importance: 1, pinned: false,
+      abstract: 'detail fact', title: '', tags: ['x'], body: 'detail body',
+      ageMs: 1000, source: null, bodyTruncated: false, inIndex: false,
+      kind: 'fact', scope: 'session', origin: 'own', external: false,
+      accessCount: 0, missCount: 0, injectCount: 0,
+    }],
+    blocks: [],
+    maintenance: { counts: {}, pruneCandidates: [], orphans: [], protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [] },
+  }
+  useStateOverrides = [0, state, null, false, 'n00009', false, null, null, false]
+  useStateIndex = 0
+  try {
+    const tree = flatten(view.component({ sessionId: 's4' }))
+    const text = tree.text.join(' ')
+    assert(text.includes('未注入'), 'the detail card did not say the node is outside the index')
+    // Metrics use label/value rows, so the value is its own emphasised node.
+    const values = tree.props.filter(props => props.className === 'lm-metric')
+    assert(values.length >= 5, `expected the metric rows to render, got ${values.length}`)
+  } finally {
+    useStateOverrides = null
+    useStateIndex = 0
+  }
+})
+
+check('maintenance owners show session titles with the id as secondary', () => {
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const state = {
+    ok: true,
+    session: { id: 's1', shortId: 's1', cwd: null },
+    settings: { distillMode: 'rules' },
+    totals: { nodes: 1, blocks: 0, pinned: 0, tokens: 1 },
+    tiers: { short: 1, long: 0, archived: 0 },
+    tierTokens: { short: 1, long: 0, archived: 0 },
+    index: { lines: 0, tokens: 0, hidden: 1, text: '', regime: 'cold', externalCap: 0 },
+    budgets: {},
+    nodes: [],
+    blocks: [],
+    maintenance: {
+      counts: { nodes: 2 },
+      pruneCandidates: [], orphans: [], protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [],
+      owners: [
+        { id: 'session-ab12cd', title: 'Fix login bug', nodes: 2, retired: false, missing: false },
+        { id: 'session-untitled', title: '', nodes: 1, retired: false, missing: false },
+      ],
+    },
+  }
+  // Hook slots are allocated in render order: MemoryView takes 0-8, then
+  // NodesTable takes 9-14 (query/scope/tier/sort/colorBy/limit), so
+  // MaintenanceCard's `open` is slot 15. Set it to 'owners' so the list
+  // renders without simulating a click.
+  useStateOverrides = [0, state, null, false, null, false, null, null, false,
+    '', 'all', 'all', 'value', 'tier', 120, 'owners']
+  useStateIndex = 0
+  try {
+    const tree = flatten(view.component({ sessionId: 's1' }))
+    const text = tree.text.join(' ')
+    assert(text.includes('Fix login bug'), 'session title was not rendered')
+    assert(text.includes('ID：session-ab12cd'), 'id was not shown as secondary detail')
+    assert(text.includes('session-untitled'), 'untitled owner did not fall back to its id')
+    assert(!text.includes('ID：session-untitled'), 'untitled owner should not show a redundant id label')
   } finally {
     useStateOverrides = null
     useStateIndex = 0
