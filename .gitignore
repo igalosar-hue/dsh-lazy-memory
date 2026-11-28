@@ -1,0 +1,3 @@
+# Local install artifacts. DSH resolves @deepseek-ai/* packages from its own
+# installation; the plugin Manager links installed bundles into node_modules.
+node_modules/
