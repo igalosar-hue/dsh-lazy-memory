@@ -256,7 +256,12 @@ viewports), then Maintenance, then the raw L0 index text.
 The node browser is a compact grid of small color-coded squares: a fixed 7 rows, columns
 growing to the right with a horizontal scrollbar, so node count never increases the panel
 height. **Color blocks by** switches the encoding between value, tier and scope; hovering
-or focusing a square reveals a full quick-info tooltip. A square that is not in the
+or focusing a square reveals a full quick-info tooltip. All three encodings read from a
+single declared tier ramp (`--lm-c-short` / `-long` / `-archived`), so the legend, the
+overview bar, the legend dots and the squares cannot disagree. Note that
+`--dsw-alias-brand-primary` is a near-black/near-white *ink*, not a hue — it is used for
+structural accents (focus rings, the card's accent border, the selection ring) and never
+as a tier colour. A square that is not in the
 injected index is dimmed rather than hidden, so "stored but not injected" is visible at a
 glance, and the legend names the tier colors and that dimming rule instead of leaving the
 meaning in a tooltip. The Overview card draws the tier split twice — once by node count and
@@ -739,7 +744,11 @@ bounded, reversible `retiredSessions` marker; it flags that owner's nodes for GC
 and lets them skip the `gcUnseenMs` wait, but all other GC gates still apply and
 nothing is deleted until an explicit apply. Unretire removes the marker. Both
 missing-owner and retired-owner bypasses require positive evidence — idle
-sessions are still governed by the original `sessionSeen` timeout.
+sessions are still governed by the original `sessionSeen` timeout. The
+"Sessions with memory" list supports a title/id search and a status filter
+(active / retired / missing), colour-codes retired and missing rows, and keeps
+the Retire button in a fixed column so long titles cannot push it out of
+alignment; a shown/total count reports how many owners the filter hides.
 
 `memory_maintain` is read-only. Its report text still suggests
   `memory_maintain({ apply: true })`; no `apply` argument is implemented, and nothing is

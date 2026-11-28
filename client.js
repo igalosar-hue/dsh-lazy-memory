@@ -245,6 +245,14 @@ const TEXT = {
     viewMaintOwnerId: 'id: {id}',
     viewMaintOwnerRetired: 'retired',
     viewMaintOwnerMissing: 'not in storage',
+    viewMaintOwnerFilter: 'Filter sessions by title or id',
+    viewMaintOwnerStatus: 'Filter by status',
+    viewMaintOwnerAll: 'All',
+    viewMaintOwnerActive: 'Active',
+    viewMaintOwnerRetiredOnly: 'Retired',
+    viewMaintOwnerMissingOnly: 'Missing',
+    viewMaintOwnerShown: '{shown} / {total} sessions',
+    viewMaintOwnerNone: 'No sessions match the current filter.',
     viewMaintRetire: 'Retire',
     viewMaintUnretire: 'Unretire',
     viewMaintRetireConfirm: 'Retire session {id}? Its nodes become eligible for GC (nothing is deleted yet).',
@@ -535,6 +543,14 @@ const TEXT = {
     viewMaintOwnerId: 'ID：{id}',
     viewMaintOwnerRetired: '已退役',
     viewMaintOwnerMissing: '不在存储中',
+    viewMaintOwnerFilter: '按标题或 ID 筛选会话',
+    viewMaintOwnerStatus: '按状态筛选',
+    viewMaintOwnerAll: '全部',
+    viewMaintOwnerActive: '使用中',
+    viewMaintOwnerRetiredOnly: '已退役',
+    viewMaintOwnerMissingOnly: '不在存储中',
+    viewMaintOwnerShown: '显示 {shown} / {total} 个会话',
+    viewMaintOwnerNone: '没有符合当前筛选的会话。',
     viewMaintRetire: '退役',
     viewMaintUnretire: '取消退役',
     viewMaintRetireConfirm: '退役会话 {id}？其节点将成为 GC 候选（现在不会删除任何内容）。',
@@ -704,7 +720,19 @@ const CSS = `
 
 /** Styles for the read-only Memory conversation view. Prefixed `lm-`, theme tokens only. */
 const VIEW_CSS = `
-.lm-root { display: flex; flex-direction: column; gap: 16px; padding: 14px 14px 40px; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-primary); height: 100%; overflow: auto; box-sizing: border-box; }
+/* The tier ramp is declared once here and referenced everywhere, so the legend,
+   the bar, the dots and the squares cannot drift apart. --dsw-alias-brand-primary
+   is NOT a hue: it resolves to a near-black (light) / near-white (dark) ink, so it
+   must never stand in for "blue". --dsw-static-blue-500 (#3b82f6) is the palette
+   blue and is identical in both themes. */
+.lm-root {
+  --lm-c-short: var(--dsw-static-blue-500);
+  --lm-c-long: var(--dsw-alias-state-warn-primary);
+  --lm-c-archived: var(--dsw-alias-label-tertiary);
+  --lm-c-hot: var(--dsw-alias-state-error-primary);
+  --lm-c-ok: var(--dsw-alias-state-success-primary);
+  display: flex; flex-direction: column; gap: 16px; padding: 14px 14px 40px; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-primary); height: 100%; overflow: auto; box-sizing: border-box;
+}
 /* Thin, theme-colored scrollbars for the long panels and the square grid. */
 .lm-root *, .lm-root { scrollbar-width: thin; scrollbar-color: var(--dsw-alias-border-l4) transparent; }
 .lm-root ::-webkit-scrollbar, .lm-root::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -743,15 +771,15 @@ const VIEW_CSS = `
 .lm-card-detail { border-left: 3px solid var(--dsw-alias-brand-primary); }
 .lm-card-detail .lm-card-title::before { display: none; }
 .lm-bars { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: var(--dsw-alias-bg-base); }
-.lm-bar-short { background: var(--dsw-alias-brand-primary); }
-.lm-bar-long { background: var(--dsw-alias-state-warn-primary); }
-.lm-bar-archived { background: var(--dsw-alias-label-tertiary); }
+.lm-bar-short { background: var(--lm-c-short); }
+.lm-bar-long { background: var(--lm-c-long); }
+.lm-bar-archived { background: var(--lm-c-archived); }
 .lm-stats { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
 .lm-chip { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--dsw-alias-bg-base); border: 0.5px solid var(--dsw-alias-border-l4); font-variant-numeric: tabular-nums; line-height: 1.4; }
 .lm-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
-.lm-dot-short { background: var(--dsw-alias-brand-primary); }
-.lm-dot-long { background: var(--dsw-alias-state-warn-primary); }
-.lm-dot-archived { background: var(--dsw-alias-label-tertiary); }
+.lm-dot-short { background: var(--lm-c-short); }
+.lm-dot-long { background: var(--lm-c-long); }
+.lm-dot-archived { background: var(--lm-c-archived); }
 .lm-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .lm-filters input, .lm-filters select { font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
 .lm-filters input { flex: 1 1 140px; min-width: 100px; }
@@ -764,17 +792,18 @@ const VIEW_CSS = `
 /* A ring, not a thicker border, so selecting never changes the square's size. */
 .lm-card-node-selected { box-shadow: 0 0 0 2px var(--dsw-alias-bg-layer-2), 0 0 0 3.5px var(--dsw-alias-brand-primary); }
 @media (prefers-reduced-motion: reduce) { .lm-card-node { transition: none; } .lm-card-node:hover { transform: none; } }
-.lm-block-value-0 { background: var(--dsw-alias-label-tertiary); }
-.lm-block-value-1 { background: var(--dsw-alias-brand-primary); }
-.lm-block-value-2 { background: var(--dsw-alias-state-warn-primary); }
-.lm-block-value-3 { background: var(--dsw-alias-state-error-primary, var(--dsw-alias-state-warn-primary)); }
+/* The value scale reuses the same declared hues, so it cannot drift either. */
+.lm-block-value-0 { background: var(--lm-c-archived); }
+.lm-block-value-1 { background: var(--lm-c-short); }
+.lm-block-value-2 { background: var(--lm-c-long); }
+.lm-block-value-3 { background: var(--lm-c-hot); }
 /* Tier colours are one language: short/long/archived match the bar, the dots and the pills. */
-.lm-block-tier-short { background: var(--dsw-alias-brand-primary); }
-.lm-block-tier-long { background: var(--dsw-alias-state-warn-primary); }
-.lm-block-tier-archived { background: var(--dsw-alias-label-tertiary); opacity: 0.7; }
-.lm-block-scope-own { background: var(--dsw-alias-brand-primary); }
-.lm-block-scope-workspace { background: var(--dsw-alias-state-warn-primary); }
-.lm-block-scope-global { background: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
+.lm-block-tier-short { background: var(--lm-c-short); }
+.lm-block-tier-long { background: var(--lm-c-long); }
+.lm-block-tier-archived { background: var(--lm-c-archived); opacity: 0.7; }
+.lm-block-scope-own { background: var(--lm-c-short); }
+.lm-block-scope-workspace { background: var(--lm-c-long); }
+.lm-block-scope-global { background: var(--lm-c-ok); }
 .lm-block-global { position: relative; }
 .lm-global-glyph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; pointer-events: none; text-shadow: 0 0 2px var(--dsw-alias-bg-base); }
 .lm-more { font-size: 11px; color: var(--dsw-alias-label-tertiary); padding: 4px 2px; }
@@ -783,6 +812,27 @@ const VIEW_CSS = `
 .lm-maint-list { font-size: 11px; color: var(--dsw-alias-label-secondary); max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
 .lm-maint-item { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-family: monospace; }
 .lm-maint-gc { display: flex; flex-direction: column; gap: 4px; border-top: 0.5px solid var(--dsw-alias-border-l3); padding-top: 6px; }
+/* ---- Sessions-with-memory owner list ------------------------------------
+   A compact two-column row: the label flexes and truncates, the action column
+   has a fixed width so the retire button sits at the same x for every session
+   regardless of how long its title is. Retired/missing rows are colour-coded
+   in addition to their text badges so they stand out in a long list. */
+.lm-owner-list { max-height: 260px; }
+.lm-owner-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-family: inherit; }
+.lm-owner-search, .lm-owner-select { border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); border-radius: 6px; padding: 2px 7px; font: inherit; font-size: 11px; min-width: 0; }
+.lm-owner-search { flex: 1 1 120px; }
+.lm-owner-select { flex: 0 0 auto; }
+.lm-owner-item { flex-wrap: nowrap; gap: 8px; font-family: inherit; border-left: 2px solid transparent; padding-left: 6px; }
+.lm-owner-main { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.lm-owner-title { font-size: 11px; color: var(--dsw-alias-label-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lm-owner-meta { font-size: 10px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lm-owner-actions { flex: 0 0 74px; display: flex; justify-content: flex-end; }
+.lm-owner-actions .lm-btn { min-width: 68px; padding: 2px 6px; font-size: 11px; }
+.lm-owner-retired { border-left-color: var(--dsw-alias-state-warn-primary); }
+.lm-owner-retired .lm-owner-title { color: var(--dsw-alias-state-warn-primary); }
+.lm-owner-missing { border-left-color: var(--dsw-alias-state-error-primary); }
+.lm-owner-missing .lm-owner-title { color: var(--dsw-alias-state-error-primary); }
+.lm-owner-count { font-size: 10px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
 /* One chip per audit category, so a non-zero count is visible at a glance. */
 .lm-mchips { display: flex; flex-wrap: wrap; gap: 5px; }
 .lm-mchip { border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 999px; padding: 1px 8px; font-size: 11px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
@@ -1375,6 +1425,70 @@ function DetailCard({ t, node, sessionId, onAction, actionBusy }) {
 }
 
 /**
+ * "Sessions with memory" list: filterable, colour-coded, bounded-height view of
+ * the owners. Kept separate from MaintenanceCard so the filter state and the
+ * row rendering do not bloat the audit card, and so each row has a fixed action
+ * column (the retire button no longer shifts with title length).
+ */
+function OwnerList({ t, owners, busy, onAction, ownerQuery, setOwnerQuery, ownerStatus, setOwnerStatus }) {
+  const h = React.createElement
+  const query = ownerQuery.trim().toLowerCase()
+  const filtered = owners.filter(owner => {
+    if (ownerStatus === 'retired' && !owner.retired) return false
+    if (ownerStatus === 'missing' && !owner.missing) return false
+    if (ownerStatus === 'active' && (owner.retired || owner.missing)) return false
+    if (query === '') return true
+    return `${owner.title ?? ''} ${owner.id}`.toLowerCase().includes(query)
+  })
+  // Stable order: active first, then retired, then missing; within a status the
+  // biggest node count leads so the most relevant sessions stay at the top.
+  const ordered = [...filtered].sort((a, b) => {
+    const rank = (owner) => owner.retired ? 1 : owner.missing ? 2 : 0
+    return (rank(a) - rank(b)) || ((b.nodes ?? 0) - (a.nodes ?? 0)) || a.id.localeCompare(b.id)
+  })
+
+  return h('div', { className: 'lm-owner-list' },
+    h('div', { className: 'lm-owner-tools' },
+      h('input', {
+        type: 'search', className: 'lm-owner-search', value: ownerQuery,
+        placeholder: t('viewMaintOwnerFilter'), 'aria-label': t('viewMaintOwnerFilter'),
+        onInput: (event) => setOwnerQuery(event.target.value ?? ''),
+      }),
+      h('select', {
+        className: 'lm-owner-select', value: ownerStatus, 'aria-label': t('viewMaintOwnerStatus'),
+        onChange: (event) => setOwnerStatus(event.target.value ?? 'all'),
+      },
+        h('option', { value: 'all' }, t('viewMaintOwnerAll')),
+        h('option', { value: 'active' }, t('viewMaintOwnerActive')),
+        h('option', { value: 'retired' }, t('viewMaintOwnerRetiredOnly')),
+        h('option', { value: 'missing' }, t('viewMaintOwnerMissingOnly')))),
+    h('div', { className: 'lm-hint' }, t('viewMaintOwnerShown', { shown: ordered.length, total: owners.length })),
+    h('div', { className: 'lm-maint-list' }, ordered.length === 0
+      ? h('div', { className: 'lm-hint' }, t('viewMaintOwnerNone'))
+      : ordered.map(owner => {
+        const statusClass = owner.retired ? ' lm-owner-retired' : owner.missing ? ' lm-owner-missing' : ''
+        return h('div', { key: owner.id, className: `lm-maint-item lm-owner-item${statusClass}` },
+          h('span', { className: 'lm-owner-main' },
+            h('div', { className: 'lm-owner-title' }, owner.title || owner.id,
+              h('span', { className: 'lm-owner-count' }, ` · ${owner.nodes ?? 0}`)),
+            h('div', { className: 'lm-owner-meta' },
+              `${owner.title ? t('viewMaintOwnerId', { id: owner.id }) : owner.id}`
+              + `${owner.retired ? ` · ${t('viewMaintOwnerRetired')}` : ''}`
+              + `${owner.missing ? ` · ${t('viewMaintOwnerMissing')}` : ''}`)),
+          h('span', { className: 'lm-owner-actions' },
+            h('button', {
+              type: 'button', className: 'lm-btn', disabled: busy,
+              onClick: () => {
+                const message = owner.retired ? t('viewMaintUnretireConfirm', { id: owner.id }) : t('viewMaintRetireConfirm', { id: owner.id })
+                if (typeof window === 'undefined' || window.confirm(message)) {
+                  onAction(owner.retired ? 'unretireSession' : 'retireSession', owner.id)
+                }
+              },
+            }, owner.retired ? t('viewMaintUnretire') : t('viewMaintRetire'))))
+      })))
+}
+
+/**
  * Maintenance card: audit counts from analyze() plus per-item controls.
  * Each category can be expanded to act on the listed nodes directly — Pin
  * protects an orphan, Delete prunes it. Both reuse the guarded action route.
@@ -1386,6 +1500,8 @@ function MaintenanceCard({
   const h = React.createElement
   const counts = maintenance?.counts
   const [open, setOpen] = React.useState(null)
+  const [ownerQuery, setOwnerQuery] = React.useState('')
+  const [ownerStatus, setOwnerStatus] = React.useState('all')
 
   const groups = [
     { key: 'pruneCandidates', label: t('viewMaintPrune'), ids: maintenance?.pruneCandidates ?? [], actions: true },
@@ -1451,19 +1567,9 @@ function MaintenanceCard({
             type: 'button', className: 'lm-btn', disabled: busy,
             onClick: () => setOpen(open === 'owners' ? null : 'owners'),
           }, `${t('viewMaintOwners')} (${maintenance.owners.length}) ${open === 'owners' ? '▾' : '▸'}`),
-          open === 'owners' ? h('div', { className: 'lm-maint-list' }, maintenance.owners.map(owner =>
-            h('div', { key: owner.id, className: 'lm-maint-item' },
-              h('span', null, `${owner.title || owner.id} · ${owner.nodes} nodes${owner.title ? ` · ${t('viewMaintOwnerId', { id: owner.id })}` : ''}${owner.retired ? ` · ${t('viewMaintOwnerRetired')}` : ''}${owner.missing ? ` · ${t('viewMaintOwnerMissing')}` : ''}`),
-              h('span', { className: 'lm-actions' },
-                h('button', {
-                  type: 'button', className: 'lm-btn', disabled: busy,
-                  onClick: () => {
-                    const message = owner.retired ? t('viewMaintUnretireConfirm', { id: owner.id }) : t('viewMaintRetireConfirm', { id: owner.id })
-                    if (typeof window === 'undefined' || window.confirm(message)) {
-                      onAction(owner.retired ? 'unretireSession' : 'retireSession', owner.id)
-                    }
-                  },
-                }, owner.retired ? t('viewMaintUnretire') : t('viewMaintRetire')))))) : null) : null,
+          open === 'owners' ? h(OwnerList, {
+            t, owners: maintenance.owners, busy, onAction, ownerQuery, setOwnerQuery, ownerStatus, setOwnerStatus,
+          }) : null) : null,
         h('div', { className: 'lm-maint-gc' },
           h('div', { className: 'lm-actions' },
             h('span', { className: 'lm-hint' }, t('viewGCLabel')),

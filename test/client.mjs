@@ -302,6 +302,35 @@ check('global nodes render a globe glyph on their square', () => {
   }
 })
 
+check('the tier ramp never uses a neutral ink token for a hue', async () => {
+  // --dsw-alias-brand-primary resolves to a near-black (light) / near-white
+  // (dark) ink, so using it for "blue" makes the squares contradict the
+  // legend. The ramp must go through the --lm-c-* aliases instead.
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const cssStart = source.indexOf('const VIEW_CSS = `')
+  const cssEnd = source.indexOf('\n`\n', cssStart)
+  assert(cssStart !== -1 && cssEnd !== -1, 'could not locate VIEW_CSS')
+  const css = source.slice(cssStart, cssEnd)
+  // Every colour rule for a tier, value bucket or scope must be an --lm-c-* alias.
+  const rampRules = css.match(/^\.lm-(?:bar|dot|block)-(?:short|long|archived|value-[0-3]|scope-[a-z]+)\s*\{[^}]*\}/gm) ?? []
+  assert(rampRules.length >= 12, `expected the full ramp to be declared, found ${rampRules.length} rules`)
+  for (const rule of rampRules) {
+    const selector = rule.slice(0, rule.indexOf('{')).trim()
+    assert(!rule.includes('--dsw-alias-brand-primary'), `${selector} used the neutral ink token as a hue`)
+    assert(rule.includes('--lm-c-'), `${selector} did not use a declared --lm-c-* tier colour`)
+  }
+  // The aliases themselves must be declared exactly once, on the panel root.
+  for (const alias of ['--lm-c-short', '--lm-c-long', '--lm-c-archived']) {
+    const uses = (css.match(new RegExp(alias.replace(/-/g, '\\-') + ':', 'g')) ?? []).length
+    assert(uses === 1, `${alias} should be declared once, found ${uses}`)
+  }
+  // "short" is the blue one: the alias must point at a real blue, not an ink.
+  const shortAlias = css.match(/--lm-c-short:\s*([^;]+);/)
+  assert(shortAlias !== null, '--lm-c-short was not declared')
+  assert(/blue/.test(shortAlias[1]), `--lm-c-short should resolve to a blue palette token, got ${shortAlias[1].trim()}`)
+})
+
 check('a square outside the injected index is dimmed, not hidden', () => {
   const view = registrations.find(r => r.definition.name === 'conversation.view')
   const base = {
@@ -412,18 +441,71 @@ check('maintenance owners show session titles with the id as secondary', () => {
   }
   // Hook slots are allocated in render order: MemoryView takes 0-8, then
   // NodesTable takes 9-14 (query/scope/tier/sort/colorBy/limit), so
-  // MaintenanceCard's `open` is slot 15. Set it to 'owners' so the list
-  // renders without simulating a click.
+  // MaintenanceCard's `open` is slot 15, followed by ownerQuery (16) and
+  // ownerStatus (17). Set `open` to 'owners' so the list renders without a click.
+  const renderOwners = (overrides) => {
+    useStateOverrides = [0, state, null, false, null, false, null, null, false,
+      '', 'all', 'all', 'value', 'tier', 120, ...overrides]
+    useStateIndex = 0
+    try {
+      return flatten(view.component({ sessionId: 's1' }))
+    } finally {
+      useStateOverrides = null
+      useStateIndex = 0
+    }
+  }
+  const tree = renderOwners(['owners', '', 'all'])
+  const text = tree.text.join(' ')
+  assert(text.includes('Fix login bug'), 'session title was not rendered')
+  assert(text.includes('ID：session-ab12cd'), 'id was not shown as secondary detail')
+  assert(text.includes('session-untitled'), 'untitled owner did not fall back to its id')
+  assert(!text.includes('ID：session-untitled'), 'untitled owner should not show a redundant id label')
+  // Filter controls are present, and the count line reports the full population.
+  assert(tree.props.some(p => p.className === 'lm-owner-search'), 'owner search input missing')
+  assert(tree.props.some(p => p.className === 'lm-owner-select'), 'owner status select missing')
+
+  // A text query narrows the rows to matching titles/ids.
+  const filtered = renderOwners(['owners', 'fix login', 'all'])
+  const filteredText = filtered.text.join(' ')
+  assert(filteredText.includes('Fix login bug'), 'query match was filtered out')
+  assert(!filteredText.includes('session-untitled'), 'non-matching owner still shown after query')
+  assert(filteredText.includes('1 / 2'), 'filtered count line did not update')
+
+  // Status filter 'missing' hides owners that are not flagged missing.
+  const missing = renderOwners(['owners', '', 'missing'])
+  const missingText = missing.text.join(' ')
+  assert(missingText.includes('没有符合当前筛选的会话'), 'empty-filter notice missing')
+})
+
+check('retired and missing owners are colour-coded in the owner list', () => {
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const state = {
+    ok: true, session: { id: 's1', shortId: 's1', cwd: null }, settings: { distillMode: 'rules' },
+    totals: { nodes: 3, blocks: 0, pinned: 0, tokens: 1 },
+    tiers: { short: 1, long: 0, archived: 0 }, tierTokens: { short: 1, long: 0, archived: 0 },
+    index: { lines: 0, tokens: 0, hidden: 3, text: '', regime: 'cold', externalCap: 0 }, budgets: {},
+    nodes: [], blocks: [],
+    maintenance: {
+      counts: { nodes: 3 }, pruneCandidates: [], orphans: [], protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [],
+      owners: [
+        { id: 'active-1', title: 'Active session', nodes: 3, retired: false, missing: false },
+        { id: 'retired-1', title: 'Long retired session title here', nodes: 2, retired: true, missing: false },
+        { id: 'missing-1', title: 'Gone session', nodes: 1, retired: false, missing: true },
+      ],
+    },
+  }
   useStateOverrides = [0, state, null, false, null, false, null, null, false,
-    '', 'all', 'all', 'value', 'tier', 120, 'owners']
+    '', 'all', 'all', 'value', 'tier', 120, 'owners', '', 'all']
   useStateIndex = 0
   try {
     const tree = flatten(view.component({ sessionId: 's1' }))
-    const text = tree.text.join(' ')
-    assert(text.includes('Fix login bug'), 'session title was not rendered')
-    assert(text.includes('ID：session-ab12cd'), 'id was not shown as secondary detail')
-    assert(text.includes('session-untitled'), 'untitled owner did not fall back to its id')
-    assert(!text.includes('ID：session-untitled'), 'untitled owner should not show a redundant id label')
+    const classNames = tree.props.map(p => p.className).filter(Boolean)
+    assert(classNames.some(c => c.includes('lm-owner-retired')), 'retired owner row had no colour class')
+    assert(classNames.some(c => c.includes('lm-owner-missing')), 'missing owner row had no colour class')
+    // Every row has a fixed-width action column, so the button position does not
+    // depend on the title length.
+    const actionColumns = tree.props.filter(p => p.className === 'lm-owner-actions')
+    assert(actionColumns.length === 3, `expected 3 fixed action columns, got ${actionColumns.length}`)
   } finally {
     useStateOverrides = null
     useStateIndex = 0
