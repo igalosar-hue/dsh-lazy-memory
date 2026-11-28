@@ -599,4 +599,56 @@ await test('a too-small span falls back to the model instead of a doomed checkpo
   handle.restore()
 })
 
+await test('compactPressure (model-switch path) also runs under our trigger config', async () => {
+  // The shipped agent/request listener calls compactPressure() directly, not
+  // compactIfNeeded(); without a wrapper it kept the shipped thresholds.
+  class Engine {
+    async summarize() { return { summary: 'original' } }
+    async compactIfNeeded() { return { via: 'compactIfNeeded' } }
+    async compactPressure(agent, header, signal, requireBelowThreshold) {
+      return { seen: this.config, agent, header, requireBelowThreshold }
+    }
+  }
+  const engine = new Engine()
+  engine.config = { base: true }
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    sessionIdFor() { return 's1' },
+    nodesFor() { return [] },
+    allowModelFallback() { return true },
+    async engineConfigFor(agent) { return { owner: agent?.owner } },
+  })
+  const out = await engine.compactPressure({ owner: 'm' }, { config: {} }, undefined, true)
+  assert.equal(out.seen.owner, 'm', 'model-switch uses our config fragment')
+  assert.equal(out.requireBelowThreshold, true, 'all original args are forwarded')
+  assert.deepEqual(engine.config, { base: true }, 'config restored after the call')
+  handle.restore()
+  assert.equal(engine.compactPressure.name, 'compactPressure', 'original method restored')
+})
+
+await test('trigger failures are reported through onTriggerError without changing the outcome', async () => {
+  class Engine {
+    async summarize() { return { summary: 'original' } }
+    async compactIfNeeded() { throw new Error('no pressure budget') }
+    async compactPressure() { throw new Error('no context capacity') }
+  }
+  const engine = new Engine()
+  const errors = []
+  const handle = installCompactionPatch({
+    compaction: engine,
+    enabled() { return true },
+    sessionIdFor() { return 's1' },
+    nodesFor() { return [] },
+    allowModelFallback() { return true },
+    onTriggerError(_agent, trigger, error) { errors.push([trigger, error.message]) },
+  })
+  await assert.rejects(() => engine.compactIfNeeded({}, 'pressure', undefined), /no pressure budget/)
+  await assert.rejects(() => engine.compactPressure({}, {}, undefined, true), /no context capacity/)
+  // The hook is called off the returned promise's catch, so yield one tick.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(errors, [['pressure', 'no pressure budget'], ['model-switch', 'no context capacity']])
+  handle.restore()
+})
+
 console.log(`\n${passed} compaction checks passed`)

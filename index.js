@@ -410,6 +410,14 @@ export async function apply(ctx, rawConfig) {
           warn(`soft compaction: ${mode}`)
         }
       },
+      // The shipped pre-step listener catches trigger errors and logs only a
+      // generic "continuing the turn" warning. Surface the real cause once so a
+      // bad headroom/contextWindow config is diagnosable instead of looking like
+      // compaction simply never fires.
+      onTriggerError(_agent, trigger, error) {
+        const message = error instanceof Error ? error.message : String(error)
+        warnOnce(`trigger-error:${trigger}`, `soft compaction ${trigger} failed: ${message}`)
+      },
     })
     if (compactionHandle.installed) {
       info('soft compaction hook installed (reversible); enabled state is live-editable')
