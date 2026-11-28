@@ -550,4 +550,98 @@ await test('extend never bypasses the recall or trace budgets', () => {
   assert.match(guardLookup({ state: traceState, name: 'memory_trace', args: { desire: 3, extend: true }, cfg: { ...EXT_CFG, maxTraceNodesPerWindow: 1 } }) ?? '', /trace-node budget exhausted/)
 })
 
+// --- PTC batch-awareness -------------------------------------------------------
+// PTC mode dispatches many tools inside one run_code call between two pre-steps.
+// Each sub-call carries a shared rootCallId and a parent token. The budget must
+// be keyed on that root call rather than on the pre-step, otherwise only the
+// first two recalls in a whole batch succeed.
+
+await test('budgetFor keeps native calls on the step guard', () => {
+  const gate = createGate(() => ({}))
+  const state = gate.stateOf('s1', 'ws:ptc')
+  // No rootCallId at all (native / direct unit caller).
+  assert.equal(gate.budgetFor(state, undefined), state.guard)
+  assert.equal(gate.budgetFor(state, { name: 'memory_recall' }), state.guard)
+  // A call with a callId but no parent token is a native model-direct call;
+  // it must still share the single per-step allowance.
+  assert.equal(gate.budgetFor(state, { name: 'memory_recall', callId: 'call-1' }), state.guard)
+  assert.equal(gate.budgetFor(state, { name: 'memory_recall', callId: 'call-1', rootCallId: 'call-1' }), state.guard)
+})
+
+await test('budgetFor gives each PTC sub-call its own fresh allowance', () => {
+  const gate = createGate(() => ({}))
+  const state = gate.stateOf('s1', 'ws:ptc')
+  state.guard.step = 3
+  state.guard.windowSteps = 8
+  const parent = Symbol('run')
+  // All three calls are sub-dispatches of one run_code, each with a distinct
+  // callId (the PTC executor builds `${rootCallId}:ptc:${n}`).
+  const a1 = gate.budgetFor(state, { callId: 'run-1:ptc:1', rootCallId: 'run-1', parent })
+  const a2 = gate.budgetFor(state, { callId: 'run-1:ptc:2', rootCallId: 'run-1', parent })
+  const a1again = gate.budgetFor(state, { callId: 'run-1:ptc:1', rootCallId: 'run-1', parent })
+  assert.equal(a1, a1again, 'the same sub-call resolves to the same budget')
+  assert.notEqual(a1, a2, 'different sub-calls in one batch get different budgets')
+  assert.notEqual(a1, state.guard, 'the per-call budget is separate from the step guard')
+  assert.equal(a1.step, 3, 'the overlay inherits the step counter for windows')
+  assert.equal(a1.windowSteps, 8)
+})
+
+await test('a PTC batch is not capped by the native per-step recall allowance', () => {
+  const cfg = {
+    tieringEnabled: true, recallMaxChars: 4000,
+    maxRecallsPerStep: 2, maxBodyTokensPerStep: 1500,
+    fullScanBudget: 500, maxTraceNodesPerWindow: 8,
+  }
+  const gate = createGate(() => cfg)
+  const state = gate.stateOf('s1', 'ws:ptc')
+  state.guard.step = 1
+  const parent = Symbol('run')
+  // Six recall calls in one run_code program: under a shared per-step budget
+  // only two would succeed. Each callId gets its own allowance here.
+  for (let n = 1; n <= 6; n += 1) {
+    const exec = { callId: `run-1:ptc:${n}`, rootCallId: 'run-1', parent }
+    const budget = gate.budgetFor(state, exec)
+    assert.equal(guardLookup({ state: budget, name: 'memory_recall', args: { id: `n${n}`, depth: 'value' }, cfg }), undefined)
+  }
+  // The step guard was never charged; a native call still has its own budget.
+  assert.equal(state.guard.recalls, 0)
+  assert.equal(guardLookup({ state: state.guard, name: 'memory_recall', args: { id: 'native', depth: 'value' }, cfg }), undefined)
+})
+
+await test('a repeated PTC sub-call id cannot farm extra budget', () => {
+  const cfg = {
+    tieringEnabled: true, recallMaxChars: 4000,
+    maxRecallsPerStep: 1, maxBodyTokensPerStep: 1500,
+    fullScanBudget: 500, maxTraceNodesPerWindow: 8,
+  }
+  const gate = createGate(() => cfg)
+  const state = gate.stateOf('s1', 'ws:ptc')
+  state.guard.step = 1
+  const exec = { callId: 'run-1:ptc:1', rootCallId: 'run-1', parent: Symbol('run') }
+  const budget = gate.budgetFor(state, exec)
+  assert.equal(guardLookup({ state: budget, name: 'memory_recall', args: { id: 'a', depth: 'value' }, cfg }), undefined)
+  // A second call with the same id resolves to the same, now-exhausted budget.
+  assert.match(guardLookup({ state: gate.budgetFor(state, exec), name: 'memory_recall', args: { id: 'b', depth: 'value' }, cfg }) ?? '', /recall budget exhausted/)
+})
+
+await test('PTC trace refund settles against the per-call budget it was charged on', () => {
+  const cfg = {
+    tieringEnabled: true, recallMaxChars: 4000,
+    maxRecallsPerStep: 2, maxBodyTokensPerStep: 1500,
+    fullScanBudget: 500, maxTraceNodesPerWindow: 8,
+  }
+  const gate = createGate(() => cfg)
+  const state = gate.stateOf('s1', 'ws:ptc')
+  state.guard.step = 1
+  state.guard.windows = { overrides: [], traceNodes: [] }
+  const sub = { callId: 'run-1:ptc:1', rootCallId: 'run-1', parent: Symbol('run') }
+  const budget = gate.budgetFor(state, sub)
+  // A desire-3 trace charges 8 hops up front; settle 2 actual hops.
+  assert.equal(guardLookup({ state: budget, name: 'memory_trace', args: { desire: 3 }, cfg }), undefined)
+  assert.equal(budget.traceNodes, 8)
+  settleTrace({ state: budget, visited: 2 })
+  assert.equal(budget.traceNodes, 2)
+  assert.equal(budget.windows.traceNodes[0].value, 2, 'the window charge is refunded too')
+})
+
 console.log(`\n${passed} checks passed`)

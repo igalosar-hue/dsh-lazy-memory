@@ -1000,11 +1000,13 @@ export async function apply(ctx, rawConfig) {
         maintenanceInputsOf: (target) => maintenanceInputs(target),
         // Refund the unused part of a trace's up-front hop charge. Resolved lazily
         // so the seam never captures a stale session state object.
-        settleTraceOf: (session, visited) => {
+        settleTraceOf: (session, visited, execution) => {
           const sessionId = String(session?.id ?? '')
           if (sessionId === '') return
           const state = gate.stateOf(sessionId, spaceOf(session))
-          settleTrace({ state: state.guard, visited })
+          // Refund against the same budget the guard charged — a PTC trace lands
+          // on a per-root overlay, a native trace on the step guard.
+          settleTrace({ state: gate.budgetFor(state, execution), visited })
         },
         // Cumulative per-session lookup tally for the UI. Resolved lazily so it
         // always reaches the state object the guard is charging, including after
@@ -1036,7 +1038,11 @@ export async function apply(ctx, rawConfig) {
       const spaceId = spaceOf(execution?.agent?.session)
       const state = gate.stateOf(sessionId, spaceId)
       const args = execution?.arguments ?? {}
-      return guardLookup({ state: state.guard, name, args, cfg: settings })
+      // PTC batches many tool calls into one run_code execution between two
+      // pre-steps. Meter each root call separately so a batch gets one coherent
+      // recall allowance; native calls keep the ordinary per-step guard.
+      const budget = gate.budgetFor(state, execution)
+      return guardLookup({ state: budget, name, args, cfg: settings })
     })
   })
 
