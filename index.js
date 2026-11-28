@@ -22,7 +22,7 @@ import { renderEmptySnapshotText, SOURCE_KIND } from './lib/payload.js'
 import { createToolDefinitions, renderStatusText } from './lib/tools.js'
 import { createTieredTools } from './lib/tiered-tools.js'
 import { installCompactionPatch } from './lib/compaction-engine.js'
-import { engineConfigFromSettings, effectiveTokenCap, withTokenCap, resolveContextWindow } from './lib/compaction-policy.js'
+import { engineConfigFromSettings, effectiveTokenCap, withTokenCap, resolveContextWindow, compactionDiagnostic } from './lib/compaction-policy.js'
 import { buildIndex, buildIndexMessage, buildReminderMessage, renderEmptyIndexText, indexDecision, maturityOf } from './lib/tiered.js'
 import { deriveMetadata, spaceIdFor, visibleInSpace, effectiveImportance, addLink, planRelatedLinks, sessionDirectoryOf } from './lib/nodes.js'
 import { createGate, guardLookup, settleTrace } from './lib/gate.js'
@@ -329,6 +329,10 @@ export async function apply(ctx, rawConfig) {
     }
     let liveCompaction
     try { liveCompaction = ctx.compaction } catch { liveCompaction = undefined }
+    // Last context-window resolution outcome, kept for the Memory panel. It is
+    // written by engineConfigFor and read by the state route so a dropped
+    // absolute cap is diagnosable without a Host log file.
+    let lastWindowResolution = { contextWindow: undefined, reason: undefined }
     compactionHandle = installCompactionPatch({
       compaction: liveCompaction,
       // Volatile toggle: consulted on every call, so switching soft compaction
@@ -390,6 +394,7 @@ export async function apply(ctx, rawConfig) {
         const fragment = engineConfigFromSettings(settings)
         if (effectiveTokenCap(settings.compactThresholdTokens) === 0) return fragment
         const { contextWindow, reason } = await resolveContextWindow({ agent, llm: ctx.llm })
+        lastWindowResolution = { contextWindow, reason }
         // A configured absolute cap that cannot be folded into a ratio is
         // silently ignored by withTokenCap(). Surface that instead of leaving
         // the session to run on ratio-only thresholds with no explanation.
@@ -1240,6 +1245,19 @@ export async function apply(ctx, rawConfig) {
         gateState: (sessionId, spaceId) => gate.stateOf(sessionId, spaceId),
         directoryOf,
         maintenanceInputs,
+        // Read-only compaction policy diagnostic for the Memory panel. Reuses
+        // the last resolution the engine performed when available; otherwise
+        // resolves from the live session header on demand.
+        compactionInfo: async (session) => {
+          let { contextWindow, reason } = lastWindowResolution
+          if (contextWindow === undefined && reason === undefined) {
+            const agent = ctx.agents?.get?.(String(session?.id))
+            const resolved = await resolveContextWindow({ agent, llm: ctx.llm })
+            contextWindow = resolved.contextWindow
+            reason = resolved.reason
+          }
+          return compactionDiagnostic({ settings, contextWindow, reason })
+        },
       }), 'lazy-memory UI routes')
     },
   })

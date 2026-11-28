@@ -8,7 +8,7 @@ import {
   regionText, buildNodeSummary, nodesAreSubstantial, installCompactionPatch, enginePatched,
   summaryCanShrink, summaryBudgetChars, offlineCheckpoint, MIN_SHRINKABLE_REGION,
 } from '../lib/compaction-engine.js'
-import { engineConfigFromSettings, previewThresholds, effectiveTokenCap, withTokenCap, resolveContextWindow, COMPACT_TOKEN_FLOOR } from '../lib/compaction-policy.js'
+import { engineConfigFromSettings, previewThresholds, effectiveTokenCap, withTokenCap, resolveContextWindow, compactionDiagnostic, COMPACT_TOKEN_FLOOR } from '../lib/compaction-policy.js'
 
 let passed = 0
 async function test(label, body) {
@@ -649,6 +649,24 @@ await test('trigger failures are reported through onTriggerError without changin
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.deepEqual(errors, [['pressure', 'no pressure budget'], ['model-switch', 'no context capacity']])
   handle.restore()
+})
+
+await test('compactionDiagnostic explains which threshold actually binds', () => {
+  const settings = { compactOwnTrigger: true, softCompaction: true, compactThresholdRatio: 0.7, compactThresholdTokens: 150000, compactHeadroomTokens: 16384, compactRetainRatio: 0.1 }
+  // Small window: cap cannot bind, pressure budget lowers the ratio-derived threshold.
+  const small = compactionDiagnostic({ settings, contextWindow: 65536, reservedOutput: 8000 })
+  assert.equal(small.capBinds, false)
+  assert.equal(small.thresholdTokens, 41152)
+  assert.equal(small.usable, true)
+  // Large window: the absolute cap binds and becomes the trigger point.
+  const large = compactionDiagnostic({ settings, contextWindow: 262144, reservedOutput: 8000 })
+  assert.equal(large.capBinds, true)
+  assert.equal(large.thresholdTokens, 150000)
+  // Unresolved window: cap is dropped, reason is surfaced for the panel.
+  const dropped = compactionDiagnostic({ settings, contextWindow: undefined, reason: 'no routed provider/model on the session' })
+  assert.equal(dropped.usable, false)
+  assert.equal(dropped.contextWindow, 0)
+  assert.match(dropped.reason, /no routed provider/)
 })
 
 console.log(`\n${passed} compaction checks passed`)

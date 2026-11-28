@@ -243,6 +243,7 @@ function routeFixture() {
     storeFor: async (session) => { resolved.push(session.id); return session.id === 's1' ? storeA : storeB },
     gateState: () => ({}),
     directoryOf: (session) => session.header.cwd,
+    compactionInfo: async () => ({ softCompaction: true, thresholdTokens: 150000, contextWindow: 262144 }),
   })
   return { route: routes.get('/lazymemory/state'), setAuthorized: (v) => { reqAuthorized = v }, resolved }
 }
@@ -274,6 +275,7 @@ atest('handler reads the per-session store, not the home store', async () => {
   assert(body.maintenance && body.maintenance.counts, 'route must include the maintenance report')
   assert.equal(body.maintenance.counts.nodes, 1)
   assert.equal(body.nodes[0].origin, 'own')
+  assert.equal(body.compaction?.thresholdTokens, 150000, 'state exposes the compaction diagnostic')
 })
 
 atest('handler honors auth, method guard and unknown sessions', async () => {
