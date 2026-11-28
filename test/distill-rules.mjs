@@ -117,4 +117,13 @@ test('importanceFromText is stable for identical text', () => {
   assert.equal(importanceFromText(text), importanceFromText(text))
 })
 
+test('long bullets keep head and tail so a trailing reason survives the cap', () => {
+  const reason = 'because the session log is the source of truth and must stay authoritative'
+  const line = `User: decided to keep the full transcript for scoring ${'x'.repeat(700)} ${reason}`
+  const result = deterministicDistill(line)
+  assert.match(result.text, /decided to keep the full transcript for scoring/)
+  assert.match(result.text, /source of truth/)
+  assert.match(result.text, /truncated/, 'a cut is marked rather than silent')
+})
+
 console.log(`\n${passed} deterministic distillation checks passed`)

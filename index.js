@@ -464,6 +464,8 @@ export async function apply(ctx, rawConfig) {
     if (!Number.isSafeInteger(resolved) || resolved < 1) throw new Error('no completed turn to distill')
     // Read the transcript before the first await: the turn may close while the
     // store resolves, and only the log read must happen while it is still open.
+    // `text` is the full transcript for rule scoring; `bounded` is the head/tail
+    // cut reserved for the model prompt (see `distillPrepared`).
     const transcript = collectTurn(session, resolved, {
       maxChars: settings.maxTranscriptChars,
       selfKind: SOURCE_KIND,
@@ -519,7 +521,8 @@ export async function apply(ctx, rawConfig) {
           llm: ctx.llm,
           config: settings,
           turn: prepared.turn,
-          transcript: prepared.transcript.text,
+          // Model prompts need a fixed input size; rules score the full transcript.
+          transcript: prepared.transcript.bounded ?? prepared.transcript.text,
           provider: route.provider,
           model: route.model,
           signal,
@@ -715,7 +718,7 @@ export async function apply(ctx, rawConfig) {
       turn,
       session,
       store: target,
-      transcript: { fromSeq: window.fromSeq, toSeq: window.toSeq, text: text.text, chars: text.chars, found: true },
+      transcript: { fromSeq: window.fromSeq, toSeq: window.toSeq, text: text.text, bounded: text.bounded, chars: text.chars, found: true },
       batch: true,
       keySuffix: `:${window.fromSeq}`,
     })

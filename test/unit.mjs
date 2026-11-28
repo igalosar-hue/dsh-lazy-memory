@@ -12,6 +12,7 @@ import path from 'node:path'
 import { estimateTokens, hashText, truncateMiddle, bound, positiveNumber, bool, readString, shortId } from '../lib/util.js'
 import { collectTurn, latestSelection, textOf, messageOf, renderDistillRequest } from '../lib/transcript.js'
 import { cleanupDistillation, resolveRoute } from '../lib/distill.js'
+import { deterministicDistill } from '../lib/distill-rules.js'
 import {
   buildPayload,
   buildSnapshotMessage,
@@ -162,6 +163,27 @@ await test('collectTurn reads one turn, names tools, and skips its own snapshots
   assert.match(second.text, /second answer/)
   assert.doesNotMatch(second.text, /SNAPSHOT/)
   assert.equal(collectTurn(session, 9).found, false)
+})
+
+await test('collectTurn keeps full lines for scoring and bounds only the model variant', () => {
+  const filler = 'x'.repeat(2000)
+  const events = [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: filler }], source: { kind: 'user' } } },
+    { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'We decided to keep the SQLite backend.' }], source: { kind: 'user' } } },
+    { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: filler }], source: { kind: 'user' } } },
+  ]
+  const session = fakeSession(events)
+  const turn = collectTurn(session, 1, { maxChars: 1000 })
+  // The scorer sees the decision no matter where it sits in the raw transcript.
+  assert.match(turn.text, /decided to keep the SQLite backend/)
+  assert.ok(turn.text.length > 1000, 'full transcript is not pre-truncated')
+  // The model prompt still gets a hard-bounded head/tail variant.
+  assert.ok(turn.bounded.length <= 1000, 'bounded variant respects maxChars')
+  assert.match(turn.bounded, /truncated/)
+  // Distillation from the full text keeps the decision that a pre-cut lost.
+  assert.match(deterministicDistill(turn.text).text, /decided to keep the SQLite backend/)
+  assert.doesNotMatch(deterministicDistill(turn.bounded).text, /decided to keep the SQLite backend/)
 })
 
 await test('latestSelection reads the newest request header route', () => {
