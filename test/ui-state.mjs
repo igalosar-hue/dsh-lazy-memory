@@ -298,6 +298,33 @@ atest('handler honors auth, method guard and unknown sessions', async () => {
   assert.equal(missing.status, 404)
 })
 
+atest('a failing compaction diagnostic never breaks the state snapshot', async () => {
+  const routes = new Map()
+  const session = { id: 's1', header: { cwd: '/work/a' } }
+  const store = {
+    listNodes: () => [{ id: 'nA', body: 'alpha memory', tier: 'short', importance: 1, spaceId: 'session:s1', sessionId: 's1' }],
+    listBlocks: () => [],
+  }
+  const ctx = {
+    webServer: { register(value) { routes.set(value.path, value); return () => {} } },
+    get() { return { authorizeIndex: () => true } },
+    sessions: { list() { return [session] } },
+  }
+  registerUIRoutes(ctx, {
+    config: () => ({}),
+    storeFor: async () => store,
+    gateState: () => ({}),
+    directoryOf: () => '/work/a',
+    compactionInfo: async () => { throw new Error('without inject') },
+  })
+  const res = mockRes()
+  await routes.get('/lazymemory/state').handler({ method: 'GET', url: '/lazymemory/state?sessionId=s1' }, res)
+  assert.equal(res.status, 200, 'the optional diagnostic must not turn the route into a 500')
+  const body = JSON.parse(res.body)
+  assert.equal(body.compaction, null)
+  assert.equal(body.nodes[0].id, 'nA', 'the real snapshot is still served')
+})
+
 atest('a denial the adapter already answered is not written twice', async () => {
   const sessionA = { id: 's1', header: { cwd: '/work/a' } }
   const routes = new Map()

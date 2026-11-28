@@ -1251,7 +1251,10 @@ export async function apply(ctx, rawConfig) {
         compactionInfo: async (session) => {
           let { contextWindow, reason } = lastWindowResolution
           if (contextWindow === undefined && reason === undefined) {
-            const agent = ctx.agents?.get?.(String(session?.id))
+            // Use webCtx.agents: the child plugin injects `agents`, the parent
+            // does not. Accessing ctx.agents throws "without inject", which used
+            // to turn the whole state route into a 500 ("could not load").
+            const agent = webCtx.agents?.get?.(String(session?.id))
             const resolved = await resolveContextWindow({ agent, llm: ctx.llm })
             contextWindow = resolved.contextWindow
             reason = resolved.reason
