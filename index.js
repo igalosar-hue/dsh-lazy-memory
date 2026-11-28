@@ -328,7 +328,13 @@ export async function apply(ctx, rawConfig) {
       return hub.home() ?? null
     }
     let liveCompaction
-    try { liveCompaction = ctx.compaction } catch { liveCompaction = undefined }
+    // `compaction` is not in this row's `inject`; a bare `ctx.compaction` throws
+    // "cannot get property without inject" (same guard documented for
+    // systemPrompt above). Resolve the optional service through ctx.get(), which
+    // is the supported seam for undeclared services. Without this the patch was
+    // silently never installed and every compaction used the shipped defaults:
+    // our own threshold cap and model-free checkpoints never took effect.
+    try { liveCompaction = typeof ctx.get === 'function' ? ctx.get('compaction') : undefined } catch { liveCompaction = undefined }
     // Last context-window resolution outcome, kept for the Memory panel. It is
     // written by engineConfigFor and read by the state route so a dropped
     // absolute cap is diagnosable without a Host log file.

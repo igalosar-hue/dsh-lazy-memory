@@ -4,6 +4,7 @@
  * exercised directly. Run with: node test/compaction.mjs
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   regionText, buildNodeSummary, nodesAreSubstantial, installCompactionPatch, enginePatched,
   summaryCanShrink, summaryBudgetChars, offlineCheckpoint, MIN_SHRINKABLE_REGION,
@@ -667,6 +668,18 @@ await test('compactionDiagnostic explains which threshold actually binds', () =>
   assert.equal(dropped.usable, false)
   assert.equal(dropped.contextWindow, 0)
   assert.match(dropped.reason, /no routed provider/)
+})
+
+await test('the compaction service is resolved via ctx.get, not bare ctx.compaction', () => {
+  // `compaction` is not declared in this row's inject list. A bare
+  // `ctx.compaction` throws "cannot get property without inject", which used to
+  // leave liveCompaction undefined so the patch was silently never installed
+  // and the shipped trigger/checkpoints ran instead of ours.
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const line = source.split('\n').find(l => /liveCompaction\s*=\s*ctx\b/.test(l))
+  assert.equal(line, undefined, 'must never read ctx.compaction directly')
+  assert.match(source, /ctx\.get\('compaction'\)|ctx\.get\("compaction"\)/,
+    'must resolve the optional compaction service through ctx.get()')
 })
 
 console.log(`\n${passed} compaction checks passed`)
