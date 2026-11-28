@@ -29,9 +29,6 @@
     "README.md",
     "LICENSE"
   ],
-  "dependencies": {
-    "@deepseek-ai/schemastery": "~3.19.0"
-  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
