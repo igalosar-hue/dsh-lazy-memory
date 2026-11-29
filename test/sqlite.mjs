@@ -109,6 +109,31 @@ if (sqlite === undefined) {
     cleanup(dir)
   })
 
+  await test('per-session usage counters persist independently across reopen', async () => {
+    const { store, dir } = await freshStore()
+    await store.addNode(seedNode('n00001', 'shared usage node'))
+    await store.touchNode('n00001', 100, 'session-a')
+    await store.touchNode('n00001', 200, 'session-a')
+    await store.touchNode('n00001', 300, 'session-b')
+    await store.bumpMiss(['n00001'], 'session-b')
+    await store.close()
+
+    const reopened = await SqliteStore.openFile({
+      file: path.join(dir, 'lazy_memory.sqlite'),
+      archiveFile: path.join(dir, 'lazy_memory_archive.sqlite'),
+      label: 'usage reopened',
+    }, warn)
+    const node = reopened.getNode('n00001')
+    assert.equal(node.usage['session-a'].accessCount, 2)
+    assert.equal(node.usage['session-b'].accessCount, 1)
+    assert.equal(node.usage['session-b'].missCount, 1)
+    assert.equal(node.usage['session-a'].missCount, 0)
+    assert.equal(node.accessCount, 3, 'global access count is the sum')
+    assert.equal(node.missCount, 1)
+    await reopened.close()
+    cleanup(dir)
+  })
+
   await test('planned related edges persist and round-trip through the store', async () => {
     // The write path uses putNode to persist reciprocal `related` links. If that
     // round-trip silently dropped links, rankFrontier would still see a linked

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import {
   bucketOf, bucketFromLegacy, clampUnit, mechanicalFloor, effectiveImportance, desireToHops,
   normalizeNode, tokenizeTags, deriveMetadata, addLink, linkTargets, formatNodeId, planRelatedLinks,
+  normalizeUsage, usageKey, usageFor, withUsageBump, USAGE_FALLBACK_KEY, MAX_USAGE_SESSIONS,
 } from '../lib/nodes.js'
 import {
   buildIndex, buildIndexMessage, buildReminderMessage, indexLine, rankNodes, renderRecall, searchNodes,
@@ -103,6 +104,68 @@ await test('normalizeNode drops malformed and normalizes importance and links', 
   assert.equal(n.body, 'hi')
   assert.deepEqual(n.links.child, ['a'])
   assert.deepEqual(linkTargets(n).sort(), ['a', 'n2'])
+})
+
+await test('normalizeUsage bounds and sanitizes the per-session map', () => {
+  assert.deepEqual(normalizeUsage(null), {})
+  assert.deepEqual(normalizeUsage('nope'), {})
+  const raw = {
+    s1: { accessCount: 3, missCount: 1, lastAccessedAt: 100 },
+    s2: { accessCount: -5, missCount: 'x', lastAccessedAt: 'bad' },
+    '': { accessCount: 9 }, // empty key dropped
+    junk: null,
+  }
+  const out = normalizeUsage(raw)
+  assert.deepEqual(out.s1, { accessCount: 3, missCount: 1, lastAccessedAt: 100 })
+  assert.deepEqual(out.s2, { accessCount: 0, missCount: 0, lastAccessedAt: 0 })
+  assert.equal(out[''], undefined)
+  assert.equal(out.junk, undefined)
+  // More than the cap: least-recently-accessed sessions are evicted.
+  const many = {}
+  for (let i = 0; i < MAX_USAGE_SESSIONS + 5; i += 1) {
+    many[`s${i}`] = { accessCount: 1, missCount: 0, lastAccessedAt: i }
+  }
+  const capped = normalizeUsage(many)
+  assert.equal(Object.keys(capped).length, MAX_USAGE_SESSIONS)
+  assert.equal(capped.s0, undefined, 'oldest session evicted')
+  assert.ok(capped[`s${MAX_USAGE_SESSIONS + 4}`], 'newest session kept')
+})
+
+await test('withUsageBump keeps per-session counters independent and global totals summed', () => {
+  assert.equal(usageKey(''), USAGE_FALLBACK_KEY)
+  assert.equal(usageKey(undefined), USAGE_FALLBACK_KEY)
+  assert.equal(usageKey('s1'), 's1')
+  const base = normalizeNode({ body: 'shared node', sessionId: 's1' }, 'n1')
+  assert.deepEqual(base.usage, {})
+
+  const a1 = withUsageBump(base, 'A', { access: true, at: 100 })
+  const a2 = withUsageBump(a1, 'A', { access: true, at: 200 })
+  const b1 = withUsageBump(a2, 'B', { miss: true })
+  assert.equal(a1.usage.A.accessCount, 1)
+  assert.equal(a2.usage.A.accessCount, 2, 'repeated access in A accumulates')
+  assert.equal(a2.usage.A.lastAccessedAt, 200)
+  assert.equal(b1.usage.B.accessCount, 0, 'B never accessed the node')
+  assert.equal(b1.usage.B.missCount, 1, 'B recorded its own miss')
+  assert.equal(b1.usage.A.accessCount, 2, 'B did not disturb A')
+  // Globals stay the aggregate of all sessions.
+  assert.equal(b1.accessCount, 2)
+  assert.equal(b1.missCount, 1)
+  assert.equal(b1.lastAccessedAt, 200)
+  // Reading is non-mutating.
+  assert.equal(base.accessCount, 0)
+  assert.deepEqual(base.usage, {})
+  assert.equal(usageFor(b1, 'A').accessCount, 2)
+  assert.equal(usageFor(b1, 'B').accessCount, 0)
+  assert.equal(usageFor(b1, 'C').accessCount, 0, 'unknown session sees no usage')
+})
+
+await test('normalizeNode accepts and bounds the usage map', () => {
+  const n = normalizeNode({
+    body: 'x',
+    usage: { s1: { accessCount: 4, missCount: 2, lastAccessedAt: 55 }, bad: 1 },
+  }, 'n1')
+  assert.equal(n.usage.s1.accessCount, 4)
+  assert.equal(n.usage.bad, undefined)
 })
 
 await test('normalizeNode keeps parentSession provenance from delegated nodes', () => {
