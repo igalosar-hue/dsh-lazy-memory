@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict'
 import {
-  activationScore, rankByActivation, planShortDemotion, planArchiving,
+  activationScore, activationScoreForArchive, rankByActivation, planShortDemotion, planArchiving,
   overlapScore, planReminder,
 } from '../lib/activation.js'
 import { guardLookup, planExtensions, newGuardState, settleTrace } from '../lib/gate.js'
@@ -37,6 +37,83 @@ await test('activation rises with accesses, importance, permanence, and pins', (
   assert(activationScore(important, [important], NOW) > activationScore(base, [base], NOW))
   assert(activationScore(permanent, [permanent], NOW) > activationScore(base, [base], NOW))
   assert.equal(activationScore(pinned, [pinned], NOW), Infinity)
+})
+
+await test('perSessionUsage scores a node in the calling session, not the global total', () => {
+  // A node hammered in session A carries a high global accessCount, but B
+  // never used it. With the flag on, A scores high and B low; with it off,
+  // both see the global aggregate (legacy behavior).
+  const hot = node({
+    accessCount: 50, lastAccessedAt: NOW,
+    usage: {
+      A: { accessCount: 50, missCount: 0, lastAccessedAt: NOW },
+      B: { accessCount: 0, missCount: 3, lastAccessedAt: 0 },
+    },
+  })
+  const cfgOn = { perSessionUsage: true }
+  const cfgOff = { perSessionUsage: false }
+  assert.ok(activationScore(hot, [hot], NOW, cfgOn, 'A') > activationScore(hot, [hot], NOW, cfgOn, 'B'))
+  assert.equal(activationScore(hot, [hot], NOW, cfgOff, 'A'), activationScore(hot, [hot], NOW, cfgOff, 'B'))
+  // Unknown session falls back to the global scalars, not to zero.
+  assert.equal(activationScore(hot, [hot], NOW, cfgOn, 'C'), activationScore(hot, [hot], NOW, cfgOff, 'C'))
+})
+
+await test('archiving protects a node that is hot in any one session', () => {
+  const hot = node({
+    tier: 'long', createdAt: NOW - 40 * 86400000, lastAccessedAt: NOW - 40 * 86400000,
+    missCount: 5,
+    usage: {
+      A: { accessCount: 50, missCount: 0, lastAccessedAt: NOW - 40 * 86400000 },
+      B: { accessCount: 0, missCount: 5, lastAccessedAt: 0 },
+    },
+  })
+  const cfg = { perSessionUsage: true }
+  // Cold by B's signals alone, but activationForArchive takes the max, so it survives.
+  assert.ok(activationScore(hot, [hot], NOW, cfg, 'B') <= 0.2)
+  assert.ok(activationScoreForArchive(hot, [hot], NOW, cfg) > 0.2)
+  const plan = planArchiving({
+    nodes: [hot], now: NOW, archiveAfterMs: 2592000000, archiveActivationMax: 0.2,
+    archiveMissMin: 3, archiveImportanceMax: 0, config: cfg,
+  })
+  assert.deepEqual(plan, [], 'a node hot in A is not archived')
+})
+
+await test('planShortDemotion scores each owner with its own usage signals', () => {
+  // Two nodes in separate owner groups. A is hot only in session A's view,
+  // B only in B's. With perSessionUsage on, per-owner budgeting ranks each
+  // node by its own session's signals so a neighbour's coldness cannot evict it.
+  const a = node({ id: 'n00001', sessionId: 'A', accessCount: 40, tokens: 100,
+    usage: { A: { accessCount: 40, missCount: 0, lastAccessedAt: NOW } } })
+  const b = node({ id: 'n00002', sessionId: 'B', accessCount: 40, tokens: 100,
+    usage: { B: { accessCount: 40, missCount: 0, lastAccessedAt: NOW } } })
+  const cfg = { perSessionUsage: true }
+  const plan = planShortDemotion({
+    nodes: [a, b], maxNodes: 1, maxTokens: 1000, minShort: 1, now: NOW,
+    config: cfg, perOwner: true, sessionId: 'A',
+  })
+  // Each group keeps its own minShort node; neither is demoted just because the
+  // other session's aggregate looks identical.
+  assert.deepEqual(plan.demote, [])
+})
+
+await test('planReminder ranks by the calling session usage when enabled', () => {
+  const hotInB = node({ id: 'n00001', accessCount: 50, title: 'deploy alpha',
+    usage: {
+      A: { accessCount: 50, missCount: 0, lastAccessedAt: NOW },
+      B: { accessCount: 0, missCount: 2, lastAccessedAt: 0 },
+    } })
+  const hotInA = node({ id: 'n00002', accessCount: 50, title: 'deploy beta',
+    usage: {
+      A: { accessCount: 0, missCount: 2, lastAccessedAt: 0 },
+      B: { accessCount: 50, missCount: 0, lastAccessedAt: NOW },
+    } })
+  const cfg = { perSessionUsage: true }
+  const pick = (sessionId) => planReminder({
+    nodes: [hotInB, hotInA], step: 6, everyNSteps: 6, cooldownSteps: 12,
+    maxNodes: 1, maxTokens: 1000, query: '', now: NOW, config: cfg, sessionId,
+  })
+  assert.equal(pick('B')[0].id, 'n00002', 'B is reminded about the node hot in B')
+  assert.equal(pick('A')[0].id, 'n00001', 'A is reminded about the node hot in A')
 })
 
 await test('activation decays with age and misses', () => {
