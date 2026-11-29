@@ -69,10 +69,12 @@ export const Config = z.object({
     .description('Write `.gitignore` next to a workspace store so memory is not committed by accident.'),
   // Tiered memory + standalone compaction. Tiered is the only injection path;
   // the deterministic gate is on by default for new profiles.
-  injectIndexMaxTokens: z.number().default(600).volatile()
+  injectIndexMaxTokens: z.number().default(1500).volatile()
     .description('Token budget for the tiered memory index.'),
   indexMaxNodes: z.number().default(40).volatile()
     .description('Largest number of index lines shown at once.'),
+  hideNoiseInIndex: z.boolean().default(true).volatile()
+    .description('Hide mechanical residue (timestamp lines, harness boilerplate, narration) from the injected index.'),
   recallMaxChars: z.number().default(4000).volatile()
     .description('Maximum characters returned by one node recall.'),
   sourceMaxChars: z.number().default(8000).volatile()

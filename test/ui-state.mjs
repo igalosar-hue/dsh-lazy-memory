@@ -261,6 +261,156 @@ function atest(label, body) {
   }))
 }
 
+atest('owner rows expose visible-node counts so unreachable owners can hide batch actions', async () => {
+  const routes = new Map()
+  const session = { id: 's1', header: { cwd: '/work/a' } }
+  const store = {
+    // One reachable node in this space, one node owned by another session
+    // living in a different space (visible in the store-wide owner list, but
+    // not actionable from here).
+    listNodes: () => [
+      { id: 'nA', body: 'alpha memory', tier: 'short', importance: 1, spaceId: 'session:s1', sessionId: 's1' },
+      { id: 'nX', body: 'other space memory', tier: 'short', importance: 1, spaceId: 'session:s2', sessionId: 's2' },
+    ],
+    listBlocks: () => [],
+  }
+  const ctx = {
+    webServer: { register(value) { routes.set(value.path, value); return () => {} } },
+    get() { return { authorizeIndex: () => true } },
+    sessions: { list() { return [session] } },
+  }
+  registerUIRoutes(ctx, {
+    config: () => ({ distillMode: 'rules' }),
+    storeFor: async () => store,
+    gateState: () => ({}),
+    directoryOf: (s) => s.header.cwd,
+  })
+  const res = mockRes()
+  await routes.get('/lazymemory/state').handler({ method: 'GET', url: '/lazymemory/state?sessionId=s1' }, res)
+  assert.equal(res.status, 200, `body: ${res.body}`)
+  const body = JSON.parse(res.body)
+  const owners = new Map(body.maintenance.owners.map(o => [o.id, o]))
+  assert.equal(owners.get('s1').visibleNodes, 1, 'reachable owner should report its visible nodes')
+  assert.equal(owners.get('s2').visibleNodes, 0, 'out-of-space owner should report zero visible nodes')
+})
+
+atest('state exposes storage location and GC opt-ins; reveal route resolves the path host-side', async () => {
+  const routes = new Map()
+  const session = { id: 's1', header: { cwd: '/work/a' } }
+  const store = {
+    file: '/data/dsh/memory.sqlite',
+    listNodes: () => [{ id: 'nA', body: 'alpha memory', tier: 'short', importance: 1, spaceId: 'session:s1', sessionId: 's1' }],
+    listBlocks: () => [],
+  }
+  const revealed = []
+  const ctx = {
+    webServer: { register(value) { routes.set(value.path, value); return () => {} } },
+    get() { return { authorizeIndex: () => true } },
+    sessions: { list() { return [session] } },
+  }
+  registerUIRoutes(ctx, {
+    config: () => ({ distillMode: 'rules', gcEnabled: false, gcDryRun: true }),
+    storeFor: async () => store,
+    gateState: () => ({}),
+    directoryOf: (s) => s.header.cwd,
+    revealStorage: async (request) => { revealed.push(request) },
+  })
+  const res = mockRes()
+  await routes.get('/lazymemory/state').handler({ method: 'GET', url: '/lazymemory/state?sessionId=s1' }, res)
+  assert.equal(res.status, 200, `body: ${res.body}`)
+  const body = JSON.parse(res.body)
+  assert.equal(body.storage.folder, '/data/dsh', 'state should report the storage folder')
+  assert.equal(body.storage.canReveal, true)
+  assert.deepEqual(body.gcConfig, { enabled: false, dryRun: true }, 'GC opt-ins must be visible to the UI')
+
+  const revealRes = mockRes()
+  await routes.get('/lazymemory/reveal').handler({ method: 'POST', url: '/lazymemory/reveal?sessionId=s1' }, revealRes)
+  assert.equal(revealRes.status, 200, `body: ${revealRes.body}`)
+  assert.equal(revealed.length, 1)
+  assert.deepEqual(revealed[0], { path: '/data/dsh', action: 'reveal' }, 'reveal must use the resolved folder, not a browser-supplied path')
+})
+
+atest('reveal falls back to ctx.sessionController.openWorkspacePath when no dep is injected', async () => {
+  const routes = new Map()
+  const session = { id: 's1', header: { cwd: '/work/a' } }
+  const store = {
+    file: '/data/dsh/memory.sqlite',
+    listNodes: () => [],
+    listBlocks: () => [],
+  }
+  const opened = []
+  const ctx = {
+    webServer: { register(value) { routes.set(value.path, value); return () => {} } },
+    get() { return { authorizeIndex: () => true } },
+    sessions: { list() { return [session] } },
+    sessionController: {
+      canOpenWorkspacePath: () => true,
+      openWorkspacePath: async (request) => { opened.push(request); return { ok: true } },
+    },
+  }
+  registerUIRoutes(ctx, {
+    config: () => ({ distillMode: 'rules' }),
+    storeFor: async () => store,
+    gateState: () => ({}),
+    directoryOf: (s) => s.header.cwd,
+  })
+  const stateRes = mockRes()
+  await routes.get('/lazymemory/state').handler({ method: 'GET', url: '/lazymemory/state?sessionId=s1' }, stateRes)
+  assert.equal(JSON.parse(stateRes.body).storage.canReveal, true, 'state should detect native open capability')
+
+  const res = mockRes()
+  await routes.get('/lazymemory/reveal').handler({ method: 'POST', url: '/lazymemory/reveal?sessionId=s1' }, res)
+  assert.equal(res.status, 200, `body: ${res.body}`)
+  assert.deepEqual(opened, [{ path: '/data/dsh', action: 'reveal' }], 'host controller should receive the reveal request')
+})
+
+function postReq(url, body) {
+  return {
+    method: 'POST',
+    url,
+    async *[Symbol.asyncIterator]() { yield JSON.stringify(body) },
+  }
+}
+
+atest('action route threads knownSessions into the missing-owner delete guard', async () => {
+  const routes = new Map()
+  const session = { id: 's1', header: { cwd: '/work/a' } }
+  const nodes = new Map([
+    ['n2', { id: 'n2', body: 'other', spaceId: 'ws:b', sessionId: 'gone' }],
+  ])
+  const store = {
+    listNodes: () => [...nodes.values()],
+    getNode: id => nodes.get(id),
+    deleteNode: async id => nodes.delete(id),
+    listBlocks: () => [],
+  }
+  const ctx = {
+    webServer: { register(value) { routes.set(value.path, value); return () => {} } },
+    get() { return { authorizeIndex: () => true } },
+    sessions: { list() { return [session] } },
+  }
+  let known = new Set(['s1', 'gone']) // owner still exists → must be refused
+  registerUIRoutes(ctx, {
+    config: () => ({ distillMode: 'rules' }),
+    storeFor: async () => store,
+    gateState: () => ({}),
+    directoryOf: (s) => s.header.cwd,
+    knownSessions: async () => known,
+  })
+  const body = { action: 'deleteMissingOwnerNodes', id: 'gone' }
+  const denied = mockRes()
+  await routes.get('/lazymemory/action').handler(postReq('/lazymemory/action?sessionId=s1', body), denied)
+  assert.equal(denied.status, 400, `body: ${denied.body}`)
+  assert(nodes.has('n2'), 'a still-existing owner must not be deleted')
+
+  known = new Set(['s1']) // now confirmed gone → delete across spaces
+  const ok = mockRes()
+  await routes.get('/lazymemory/action').handler(postReq('/lazymemory/action?sessionId=s1', body), ok)
+  assert.equal(ok.status, 200, `body: ${ok.body}`)
+  assert(!nodes.has('n2'), 'confirmed-missing owner node should be deleted')
+  assert.match(ok.body, /Deleted 1 node/)
+})
+
 atest('handler reads the per-session store, not the home store', async () => {
   const { route, setAuthorized, resolved } = routeFixture()
   setAuthorized(true)

@@ -1281,16 +1281,22 @@ export async function apply(ctx, rawConfig) {
   // is disposed with the plugin.
   ctx.plugin({
     name: 'lazy-memory-ui-routes',
-    inject: ['webServer', 'sessions', 'agents'],
+    inject: ['webServer', 'sessions', 'agents', 'sessionController'],
     apply(webCtx) {
       // The hardened resolver also consults stored session headers, so the panel
       // resolves the same folder space the write path does.
       const directoryOf = (session) => directoryOfSession(session)
+      // Reveal the memory folder in the OS file manager. The route resolves the
+      // path itself; this callback only performs the native hand-off, so the
+      // browser can never choose an arbitrary directory.
+      const revealStorage = (request, signal) => webCtx.sessionController.openWorkspacePath(request, signal)
       webCtx.effect(() => registerUIRoutes(webCtx, {
         config: () => settings,
         storeFor: (session) => hub.resolve(session),
         gateState: (sessionId, spaceId) => gate.stateOf(sessionId, spaceId),
         directoryOf,
+        revealStorage,
+        knownSessions: () => availability.knownSessionIds(),
         maintenanceInputs,
         // Read-only compaction policy diagnostic for the Memory panel. Reuses
         // the last resolution the engine performed when available; otherwise

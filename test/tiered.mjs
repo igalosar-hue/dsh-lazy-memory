@@ -212,6 +212,64 @@ await test('planRelatedLinks branches on shared tags and respects the cap', () =
   assert.deepEqual(planRelatedLinks({ node: { ...fresh, tags: [] }, candidates }), [])
 })
 
+await test('index hides mechanical-noise nodes but keeps them recallable', () => {
+  const noise = node('noise1', {
+    sessionId: 's',
+    importance: 3,
+    title: 'User decided/asked: Time sampled while preparing turn 122',
+    abstract: 'User decided/asked: Time sampled while preparing turn 122, step 1',
+    body: '- User decided/asked: Time sampled while preparing turn 122, step 1: 2026-11-29T13:24:20+07:00',
+  })
+  const narration = node('noise2', {
+    sessionId: 's', importance: 3,
+    title: "Here's the honest picture after cleanup",
+    abstract: 'That worked. Let me confirm the effect',
+    body: "- Here's the honest picture after cleanup.\n- That worked. Let me confirm the effect.",
+  })
+  const durable = node('keep1', {
+    sessionId: 's', importance: 3,
+    title: 'Switched the store to SQLite',
+    abstract: 'fixed the inverted compaction flag in lib/store.js',
+    body: '- User decided/asked: switched the store to SQLite and fixed the inverted flag in lib/store.js',
+  })
+  const nodes = [noise, narration, durable]
+  const built = buildIndex({ sessionId: 's', nodes, maxTokens: 2000, maxNodes: 10, now: 10_000_000_000 })
+  assert.deepEqual(built.ids, ['keep1'], `noise should be hidden, got ${built.ids.join(',')}`)
+  assert.doesNotMatch(built.text, /Time sampled/)
+  assert.doesNotMatch(built.text, /honest picture/)
+  // The opt-out restores the old behaviour for callers that want everything.
+  const shown = buildIndex({
+    sessionId: 's', nodes, maxTokens: 2000, maxNodes: 10, now: 10_000_000_000,
+    config: { hideNoiseInIndex: false },
+  })
+  assert(shown.ids.includes('noise1'), 'opt-out should surface noise again')
+  // Pinned noise is never hidden: a deliberate keep outranks the rule.
+  const pinnedNoise = { ...noise, id: 'pin1', pinned: true }
+  const withPinned = buildIndex({ sessionId: 's', nodes: [pinnedNoise, durable], maxTokens: 2000, maxNodes: 10, now: 10_000_000_000 })
+  assert(withPinned.ids.includes('pin1'), 'pinned noise must stay visible')
+})
+
+await test('index label picks the durable bullet and omits tags', () => {
+  const n = node('n00999', {
+    sessionId: 's', importance: 3,
+    title: 'Back to the GUI thread. Here is where we landed before the detour:',
+    abstract: 'narration only, nothing durable here',
+    body: [
+      '- Back to the GUI thread. Here is where we landed before the detour:',
+      '- decided to keep the SQLite backend and fixed the inverted flag in lib/store.js',
+      '- here is a short note',
+    ].join('\n'),
+    tags: ['gui', 'sqlite', 'dsh', 'harness', 'current'],
+  })
+  const built = buildIndex({ sessionId: 's', nodes: [n], maxTokens: 2000, maxNodes: 10 })
+  assert.match(built.text, /decided to keep the SQLite backend/)
+  assert.doesNotMatch(built.text, /Back to the GUI thread/)
+  assert.doesNotMatch(built.text, /tags:/, 'tags must not dilute the index line')
+  // Full tags remain available one rung up the ladder.
+  const recall = renderRecall({ node: n, depth: 'body', recallMaxChars: 4000 })
+  assert(recall.length > 0)
+})
+
 await test('index ranks by importance bucket then pinned then permanent', () => {
   const nodes = [
     node('n00001', { createdAt: 5000, importance: 1 }),
@@ -387,9 +445,9 @@ await test('contentHash ignores line order but tracks real content changes', () 
   // ...but the information is identical, so the injection identity must match.
   assert.equal(forward.contentHash, backward.contentHash)
   // A genuine content change must still produce a new identity. `indexLine`
-  // renders `title` in preference to `abstract`, so edit the rendered field.
+  // renders the highest-signal bullet, so edit the body's durable line.
   const edited = buildIndex({
-    sessionId: 's', nodes: [a, node('n00002', { sessionId: 's', createdAt: 1000, title: 'a different title' })], maxTokens: 600,
+    sessionId: 's', nodes: [a, node('n00002', { sessionId: 's', createdAt: 1000, body: 'a different durable decision about the store' })], maxTokens: 600,
   })
   assert.notEqual(forward.contentHash, edited.contentHash)
   // A node that fits in the window is new information and must change it.

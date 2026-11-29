@@ -463,6 +463,16 @@ check('maintenance owners show session titles with the id as secondary', () => {
   // Filter controls are present, and the count line reports the full population.
   assert(tree.props.some(p => p.className === 'lm-owner-search'), 'owner search input missing')
   assert(tree.props.some(p => p.className === 'lm-owner-select'), 'owner status select missing')
+  // The maintenance body is a two-column grid, and each owner row carries the
+  // batch archive/delete controls alongside Retire.
+  assert(tree.props.some(p => p.className === 'lm-maint-body'), 'two-column maintenance body missing')
+  assert(text.includes('全部归档') && text.includes('全部删除'), 'batch archive/delete buttons missing')
+  const actions = tree.props.filter(p => p.className === 'lm-owner-actions')
+  assert(actions.length === 2, `expected 2 owner action columns, got ${actions.length}`)
+  // Each batch button carries an aria-label naming the owner, so screen
+  // readers do not hear eight identical "Delete all" buttons.
+  assert(tree.props.some(p => p['aria-label'] === '归档“Fix login bug”的全部记忆'), 'archive aria-label missing')
+  assert(tree.props.some(p => p['aria-label'] === '删除“Fix login bug”的全部记忆'), 'delete aria-label missing')
 
   // A text query narrows the rows to matching titles/ids.
   const filtered = renderOwners(['owners', 'fix login', 'all'])
@@ -506,6 +516,95 @@ check('retired and missing owners are colour-coded in the owner list', () => {
     // depend on the title length.
     const actionColumns = tree.props.filter(p => p.className === 'lm-owner-actions')
     assert(actionColumns.length === 3, `expected 3 fixed action columns, got ${actionColumns.length}`)
+  } finally {
+    useStateOverrides = null
+    useStateIndex = 0
+  }
+})
+
+check('unreachable owners hide batch actions but keep Retire', () => {
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const state = {
+    ok: true, session: { id: 's1', shortId: 's1', cwd: null }, settings: { distillMode: 'rules' },
+    totals: { nodes: 2, blocks: 0, pinned: 0, tokens: 1 },
+    tiers: { short: 2, long: 0, archived: 0 }, tierTokens: { short: 2, long: 0, archived: 0 },
+    index: { lines: 0, tokens: 0, hidden: 2, text: '', regime: 'cold', externalCap: 0 }, budgets: {},
+    nodes: [], blocks: [],
+    maintenance: {
+      counts: { nodes: 2 }, pruneCandidates: [], orphans: [], protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [],
+      owners: [
+        { id: 'reachable', title: 'Reachable session', nodes: 2, visibleNodes: 2, retired: false, missing: false },
+        { id: 'out-of-space', title: 'Other workspace', nodes: 5, visibleNodes: 0, retired: false, missing: false },
+      ],
+    },
+  }
+  useStateOverrides = [0, state, null, false, null, false, null, null, false,
+    '', 'all', 'all', 'value', 'tier', 120, 'owners', '', 'all']
+  useStateIndex = 0
+  try {
+    const tree = flatten(view.component({ sessionId: 's1' }))
+    const labels = tree.props.map(p => p['aria-label']).filter(Boolean)
+    // Only the reachable owner's batch buttons exist.
+    assert(labels.some(l => l.includes('Reachable session')), 'reachable owner batch button missing')
+    assert(!labels.some(l => l.includes('Other workspace')), 'unreachable owner still offers batch actions')
+    // Both owners still have a Retire toggle (non-destructive, store-wide).
+    const actions = tree.props.filter(p => p.className === 'lm-owner-actions')
+    assert(actions.length === 2, `expected 2 action columns, got ${actions.length}`)
+  } finally {
+    useStateOverrides = null
+    useStateIndex = 0
+  }
+})
+
+check('a missing owner gets a dedicated delete button even with zero visible nodes', () => {
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const state = {
+    ok: true, session: { id: 's1', shortId: 's1', cwd: null }, settings: { distillMode: 'rules' },
+    totals: { nodes: 3, blocks: 0, pinned: 0, tokens: 1 },
+    tiers: { short: 3, long: 0, archived: 0 }, tierTokens: { short: 3, long: 0, archived: 0 },
+    index: { lines: 0, tokens: 0, hidden: 3, text: '', regime: 'cold', externalCap: 0 }, budgets: {},
+    nodes: [], blocks: [],
+    maintenance: {
+      counts: { nodes: 3 }, pruneCandidates: [], orphans: [], protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [],
+      owners: [
+        { id: 'gone', title: 'Deleted session', nodes: 3, visibleNodes: 0, retired: false, missing: true },
+      ],
+    },
+  }
+  useStateOverrides = [0, state, null, false, null, false, null, null, false,
+    '', 'all', 'all', 'value', 'tier', 120, 'owners', '', 'all']
+  useStateIndex = 0
+  try {
+    const tree = flatten(view.component({ sessionId: 's1' }))
+    const labels = tree.props.map(p => p['aria-label']).filter(Boolean)
+    assert(labels.some(l => l.includes('已删除会话的记忆') || l.includes('Deleted session')), `missing owner has no delete button: ${JSON.stringify(labels)}`)
+    // No normal batch buttons (zero visible nodes), but Retire stays.
+    assert(!tree.text.some(v => typeof v === 'string' && v.includes('删除“Deleted session”')), 'zero-visible missing owner should not offer the space-confined batch delete')
+  } finally {
+    useStateOverrides = null
+    useStateIndex = 0
+  }
+})
+
+check('overview shows the storage path and an open-folder button when reveal is available', () => {
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const state = {
+    ok: true, session: { id: 's1', shortId: 's1', cwd: null }, settings: { distillMode: 'rules' },
+    totals: { nodes: 1, blocks: 0, pinned: 0, tokens: 1 },
+    tiers: { short: 1, long: 0, archived: 0 }, tierTokens: { short: 1, long: 0, archived: 0 },
+    index: { lines: 0, tokens: 0, hidden: 0, text: '', regime: 'cold', externalCap: 0 }, budgets: {},
+    nodes: [], blocks: [],
+    storage: { folder: '/data/dsh', path: '/data/dsh/memory.sqlite', backend: 'home sqlite', scope: 'home', canReveal: true },
+    gcConfig: { enabled: false, dryRun: true },
+    maintenance: { counts: {}, pruneCandidates: [], orphans: [], protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [], owners: [] },
+  }
+  useStateOverrides = [0, state, null, false, null, false, null, null, false]
+  useStateIndex = 0
+  try {
+    const tree = flatten(view.component({ sessionId: 's1' }))
+    assert(tree.text.some(v => v.includes('memory.sqlite')), `storage path not rendered: ${JSON.stringify(tree.text.slice(0, 12))}`)
+    const buttons = tree.props.filter(p => typeof p.onClick === 'function' && p.className === 'lm-btn')
+    assert(buttons.length > 0, 'no storage reveal button rendered')
   } finally {
     useStateOverrides = null
     useStateIndex = 0

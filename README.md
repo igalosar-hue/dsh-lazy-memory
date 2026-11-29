@@ -98,7 +98,7 @@ Budget and ordering:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `injectIndexMaxTokens` | `600` | Token ceiling for one index |
+| `injectIndexMaxTokens` | `1500` | Token ceiling for one index |
 | `indexMaxNodes` | `40` | Hard cap on lines per index |
 
 Nodes are ranked by effective importance, then pinned-first, then permanent scope, then
@@ -156,6 +156,26 @@ system prompt once per step, so the section's text is deliberately static (no
 counts, ids, or timestamps): an unchanged rendering leaves the system node
 untouched and preserves the KV-cache prefix. Disable it with
 `memoryGuidanceEnabled: false`; the index itself is unaffected.
+
+**Noise filtering.** Distillation no longer turns harness boilerplate into durable
+memory: "Time sampled while preparing turn…", "Browser time zone…", "Elapsed
+since the preceding…", "automatically generated checkpoint", "available skill
+catalog changed", and "Tiered memory index for session…" are filtered out, and
+assistant narration without a decision/path/constraint marker is dropped. A
+`synthetic "User decided/asked:"` prefix is no longer mistaken for a decision
+when an already-distilled body is re-scored. With `hideNoiseInIndex: true`
+(default), nodes whose display text is entirely mechanical residue are also
+excluded from the injected index; they stay in the store and remain reachable
+through recall/search, and pinned/global nodes are never hidden. Set it to
+`false` to show everything. (Existing noisy nodes can be corrected once with a
+standalone script outside the plugin; no migration runs at load time.)
+
+**Index labels.** Each index line uses the highest-signal distilled bullet, not
+the first one — `title` is usually narration, while the decision sits in a later
+bullet. Tags are omitted from the line since they are frequent-term tokenizer
+output rather than durable signal; the full body and tags remain available via
+`memory_recall`. This keeps each line short enough that the token budget fits
+more nodes.
 
 ### 3. The periodic reminder
 
@@ -278,8 +298,42 @@ authenticated through the connection service exactly like the state route. `swap
 
 The Maintenance card renders one chip per audit category, and a non-zero finding is
 tinted with the error color, so an orphan or a cycle is visible without reading a
-sentence. Each chip's category expands into the node list with inline Pin/Delete, plus the
-per-session owner list and the expiry preview/apply controls.
+sentence. Each chip's category expands into the node list with inline Pin/Delete. The
+card body is a two-column grid on wide panels: the per-session owner list fills the
+left column and the audit categories plus expiry preview/apply controls occupy the
+right, so a long session title no longer leaves empty space beside it. Below 900px the
+two columns stack into one.
+
+Each owner row also has **Archive all** and **Delete all** bulk controls alongside
+Retire. These act immediately on every node owned by that session that the acting
+session can see: Archive moves bodies to the archive where supported and sets both
+tier and state to `archived` (so the nodes stay GC-eligible), while Delete removes
+them permanently (irreversible). Both skip pinned and global nodes and report the
+skipped count in the result message, so a deliberately kept memory cannot be swept
+away by accident. Like retirement, bulk actions are confined to nodes the acting
+session can see (`visibleInSpace`), so one session in a shared workspace cannot
+bulk-delete another session's memory. Both actions go through the same authenticated
+`/lazymemory/action` route. The UI confirms with the owner's human title and node
+count before running either action, names each button for screen readers, and
+announces the result (including skipped counts) via a live region.
+
+Because the owner list is store-wide but bulk actions are space-confined, each
+owner row carries a `visibleNodes` count. Rows with zero reachable nodes keep the
+non-destructive Retire toggle but hide Archive all / Delete all, so an owner from
+another workspace never offers an action that would fail. The confirm count uses
+the reachable number, not the store-wide total.
+
+**Owners whose session was deleted.** A deleted session leaves its memory nodes
+behind, so it still appears under "Sessions with memory" and is flagged
+`missing` by `knownSessions` (live + persisted session IDs). Such an owner has
+zero reachable nodes by definition, so the space-confined bulk actions are
+hidden — leaving only the Retire toggle was a dead end. Missing owners therefore
+get a dedicated **Delete deleted session memory** button instead. It is
+space-independent (it clears that owner's nodes from any workspace) but is
+refused unless the Host re-confirms the session is absent from storage; pinned
+and global nodes are still skipped, and the result reports deleted/skipped
+counts. The 30-second availability memo means a just-deleted session may take
+one refresh cycle to be flagged `missing`.
 
 At load time `maintenanceOnLoad` (default true) logs the same report when there is
 something to say, and only the first three lines.
@@ -416,7 +470,7 @@ Invalid values fail the load with a message naming the key.
 | `injectEnabled` | `true` | Master switch for pre-step injection |
 | `memoryGuidanceEnabled` | `true` | Add a static system-prompt cue to consult the injected memory index during work; no per-step dynamic text, so the system prompt stays byte-identical and KV-cached |
 | `injectOnChangeOnly` | `true` | Skip steps whose index hash is unchanged |
-| `injectIndexMaxTokens` | `600` | Index token ceiling |
+| `injectIndexMaxTokens` | `1500` | Index token ceiling |
 | `indexMaxNodes` | `40` | Maximum index lines |
 
 **LLM calls (distillation and compaction)**
@@ -539,7 +593,7 @@ Example:
 ```yaml
 dsh-lazy-memory:
   tieringEnabled: true
-  injectIndexMaxTokens: 600
+  injectIndexMaxTokens: 1500
   indexMaxNodes: 40
   trivialFloor: 1
   fullScanDesireMin: 3
@@ -732,6 +786,22 @@ acting session can see (`visibleInSpace`), so one session can never expire anoth
 session's nodes in a shared store; the reported `value` is still priced against the
 whole store so it matches the panel.
 
+The Memory GUI surfaces both opt-ins in the Maintenance card: with the defaults
+(`gcEnabled: false`, `gcDryRun: true`) it explains that retired nodes are only
+flagged and that deletion is blocked, so the "Preview expiry" button never
+appears to do nothing without a reason. Enable `gcEnabled` and disable
+`gcDryRun` in the plugin config to unlock the "Delete N nodes" button after a
+preview. This keeps deletion opt-in while making the concrete action discoverable.
+
+**Storage location shortcut.** The Overview card shows where the current
+session's memory store lives (the SQLite directory in `home` scope, or the
+`.dsh-memory` / `memoryDir` folder in `workspace` scope) and, on a host with a
+desktop, an **Open folder** button. It is a native file-manager reveal only —
+nothing opens inside the harness. The path is always resolved from the acting
+session's own store on the Host side through `/lazymemory/reveal`, so the browser
+cannot reveal an arbitrary directory. Hosts without native path support omit the
+button.
+
 **Session existence and retirement.** Maintenance (never the per-step hot path)
 can additionally resolve which session ids still exist by consulting
 `ctx.sessionQuery.listSessions()` (live + persisted sessions), falling back to
@@ -748,7 +818,13 @@ sessions are still governed by the original `sessionSeen` timeout. The
 "Sessions with memory" list supports a title/id search and a status filter
 (active / retired / missing), colour-codes retired and missing rows, and keeps
 the Retire button in a fixed column so long titles cannot push it out of
-alignment; a shown/total count reports how many owners the filter hides.
+alignment; a shown/total count reports how many owners the filter hides. The
+owner list is expanded by default and fills the left column of the two-column
+Maintenance body, with the audit categories and expiry controls on the right.
+Each row also offers immediate **Archive all** / **Delete all** bulk actions
+(confirmed with the owner's title and node count); these skip pinned/global
+nodes, are confined to the acting session's visible space, and are announced
+through a live result region.
 
 `memory_maintain` is read-only. Its report text still suggests
   `memory_maintain({ apply: true })`; no `apply` argument is implemented, and nothing is

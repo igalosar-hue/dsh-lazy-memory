@@ -147,6 +147,8 @@ const TEXT = {
     injectIndexMaxTokensHint: 'Token budget for the injected memory index.',
     indexMaxNodes: 'Maximum index lines',
     indexMaxNodesHint: 'Most important nodes shown at once.',
+    hideNoiseInIndex: 'Hide noise from index',
+    hideNoiseInIndexHint: 'Off shows timestamp lines, harness boilerplate, and narration too. Stored memory is never removed.',
     autoLinkTurns: 'Link consecutive episodes',
     autoLinkTurnsHint: 'Chain episode nodes with prev/next links.',
     groupTraceHint: 'Importance and desire are coarse buckets 0-3. Desire maps to hops: 3→8, 2→4, 1→2, 0→1.',
@@ -259,6 +261,16 @@ const TEXT = {
     viewMaintUnretire: 'Unretire',
     viewMaintRetireConfirm: 'Retire session {id}? Its nodes become eligible for GC (nothing is deleted yet).',
     viewMaintUnretireConfirm: 'Unretire session {id}? Its nodes will no longer be prioritised for GC.',
+    viewMaintArchiveSession: 'Archive all',
+    viewMaintDeleteSession: 'Delete all',
+    viewMaintArchiveLabel: 'Archive all memory for {id}',
+    viewMaintDeleteLabel: 'Delete all memory for {id}',
+    viewMaintArchiveConfirm: 'Archive all memory for "{id}" ({count} nodes)? Bodies move to the archive where supported; pinned and global nodes are skipped.',
+    viewMaintDeleteConfirm: 'Delete all memory for "{id}" ({count} nodes)? This cannot be undone. Pinned and global nodes are skipped.',
+    viewMaintDeleteMissing: 'Delete deleted session memory',
+    viewMaintDeleteMissingConfirm: 'Session "{id}" is gone from storage but still has {count} nodes. Delete them now? This cannot be undone. Pinned and global nodes are skipped.',
+    viewMaintDeleteMissingDone: 'Deleted {count} node(s) for that session.',
+    viewMaintBatchHint: 'Bulk actions affect every node this session can see in the current space and skip pinned/global nodes.',
     viewMaintRerun: 'Re-run audit',
     viewGCLabel: 'Expiry (GC)',
     viewGCPreview: 'Preview expiry',
@@ -266,6 +278,15 @@ const TEXT = {
     viewGCConfirm: 'Delete the expired nodes above? This cannot be undone.',
     viewGCDone: 'Expiry applied: {count} node(s) deleted.',
     viewGCNotApplied: 'Nothing was deleted: {reason}',
+    viewGCConfigOff: 'Expiry is disabled (gcEnabled: false). Retire flags nodes, but nothing is deleted until you enable it.',
+    viewGCConfigDry: 'Expiry is in dry-run mode (gcDryRun: true). Preview works; deletion is blocked until you turn dry-run off.',
+    viewStorage: 'Storage',
+    viewStoragePath: 'Location: {path}',
+    viewStorageReveal: 'Open folder',
+    viewStorageRevealing: 'Opening…',
+    viewStorageRevealDone: 'Folder opened in the file manager.',
+    viewStorageRevealFailed: 'Could not open the folder: {error}',
+    viewStorageUnknown: 'Storage location is not available on this host.',
     viewActions: 'Actions',
     viewActionPin: 'Pin',
     viewActionGlobalize: 'Make global',
@@ -447,6 +468,8 @@ const TEXT = {
     injectIndexMaxTokensHint: '注入记忆索引的 token 预算。',
     indexMaxNodes: '索引最大行数',
     indexMaxNodesHint: '一次显示最重要节点的条数。',
+    hideNoiseInIndex: '从索引中隐藏噪声',
+    hideNoiseInIndexHint: '关闭后也会显示时间戳、系统样板文字和叙述性文字。不会删除已存储的记忆。',
     autoLinkTurns: '连接相邻情景',
     autoLinkTurnsHint: '用 prev/next 把情景节点串成链。',
     groupTraceHint: '重要度和意愿都是 0-3 档位；意愿对应跳数：3→8、2→4、1→2、0→1。',
@@ -559,6 +582,16 @@ const TEXT = {
     viewMaintUnretire: '取消退役',
     viewMaintRetireConfirm: '退役会话 {id}？其节点将成为 GC 候选（现在不会删除任何内容）。',
     viewMaintUnretireConfirm: '取消退役会话 {id}？其节点将不再优先进入 GC。',
+    viewMaintArchiveSession: '全部归档',
+    viewMaintDeleteSession: '全部删除',
+    viewMaintArchiveLabel: '归档“{id}”的全部记忆',
+    viewMaintDeleteLabel: '删除“{id}”的全部记忆',
+    viewMaintArchiveConfirm: '归档“{id}”的全部记忆（{count} 个节点）？支持时正文移入归档文件；置顶和全局节点会跳过。',
+    viewMaintDeleteConfirm: '删除“{id}”的全部记忆（{count} 个节点）？此操作无法撤销。置顶和全局节点会跳过。',
+    viewMaintDeleteMissing: '删除已删除会话的记忆',
+    viewMaintDeleteMissingConfirm: '会话“{id}”已不在存储中，但其记忆仍有 {count} 个节点。现在删除这些节点？此操作无法撤销；置顶和全局节点会跳过。',
+    viewMaintDeleteMissingDone: '已删除该会话的 {count} 个节点。',
+    viewMaintBatchHint: '批量操作作用于当前空间中本会话可见的全部节点，并跳过置顶/全局节点。',
     viewMaintRerun: '重新审计',
     viewGCLabel: '过期清理（GC）',
     viewGCPreview: '预览过期节点',
@@ -566,6 +599,15 @@ const TEXT = {
     viewGCConfirm: '删除上方过期节点？此操作无法撤销。',
     viewGCDone: '过期清理完成：已删除 {count} 个节点。',
     viewGCNotApplied: '未删除任何节点：{reason}',
+    viewGCConfigOff: '过期清理已禁用（gcEnabled: false）。退役只会标记节点，启用后才会真正删除。',
+    viewGCConfigDry: '过期清理处于演练模式（gcDryRun: true）。可以预览；关闭演练后才会删除。',
+    viewStorage: '存储位置',
+    viewStoragePath: '位置：{path}',
+    viewStorageReveal: '打开文件夹',
+    viewStorageRevealing: '正在打开…',
+    viewStorageRevealDone: '已在文件管理器中打开文件夹。',
+    viewStorageRevealFailed: '无法打开文件夹：{error}',
+    viewStorageUnknown: '当前主机无法获取存储位置。',
     viewActions: '操作',
     viewActionPin: '固定',
     viewActionGlobalize: '设为全局',
@@ -647,6 +689,7 @@ const FIELDS = [
   { group: 'groupTiered', key: 'batchStepsPerNode', kind: 'number', min: 1, step: 1 },
   { group: 'groupTiered', key: 'injectIndexMaxTokens', kind: 'number' },
   { group: 'groupTiered', key: 'indexMaxNodes', kind: 'number' },
+  { group: 'groupTiered', key: 'hideNoiseInIndex', kind: 'boolean' },
   { group: 'groupTiered', key: 'autoLinkTurns', kind: 'boolean' },
   { group: 'groupTrace', key: 'trivialFloor', kind: 'select', options: [0, 1, 2, 3] },
   { group: 'groupTrace', key: 'fullScanPredictedMin', kind: 'select', options: [0, 1, 2, 3] },
@@ -752,6 +795,9 @@ const VIEW_CSS = `
 /* The theme defines no danger label token: the old rule fell back to a hard-coded red that ignored dark mode. */
 .lm-btn-danger { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent); }
 .lm-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent); }
+/* The irreversible bulk delete needs more weight than a normal danger button. */
+.lm-owner-actions .lm-btn-danger { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, var(--dsw-alias-bg-base)); border-color: var(--dsw-alias-state-error-primary); font-weight: 600; margin-left: 4px; }
+.lm-owner-actions .lm-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 22%, var(--dsw-alias-bg-base)); }
 /* One focus treatment for every interactive control in the panel. */
 .lm-root button:focus-visible, .lm-root input:focus-visible, .lm-root select:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
 .lm-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -812,27 +858,48 @@ const VIEW_CSS = `
 .lm-block-global { position: relative; }
 .lm-global-glyph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; pointer-events: none; text-shadow: 0 0 2px var(--dsw-alias-bg-base); }
 .lm-more { font-size: 11px; color: var(--dsw-alias-label-tertiary); padding: 4px 2px; }
+/* Maintenance body: the session-owner list and the audit controls are two
+   columns on wide panels. Previously the owner list sat inside a flex-wrap row
+   and only grew as wide as its longest title, leaving a large empty area to the
+   right. Each column owns its full width and collapses to one column when the
+   panel is too narrow for two. */
+.lm-maint-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (min-width: 980px) {
+  .lm-maint-body { grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.8fr); }
+}
+.lm-maint-left, .lm-maint-right { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.lm-maint-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.lm-maint-section-title { font-weight: 600; font-size: 12px; color: var(--dsw-alias-label-secondary); display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 6px; border-bottom: 0.5px solid var(--dsw-alias-border-l4); }
 .lm-maint-groups { display: flex; flex-wrap: wrap; gap: 4px; }
 .lm-maint-group { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .lm-maint-list { font-size: 11px; color: var(--dsw-alias-label-secondary); max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
 .lm-maint-item { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-family: monospace; }
 .lm-maint-gc { display: flex; flex-direction: column; gap: 4px; border-top: 0.5px solid var(--dsw-alias-border-l3); padding-top: 6px; }
+/* Storage location row: the path can be long, so it wraps before the button. */
+.lm-storage { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.lm-storage .lm-hint { overflow-wrap: anywhere; }
 /* ---- Sessions-with-memory owner list ------------------------------------
    A compact two-column row: the label flexes and truncates, the action column
    has a fixed width so the retire button sits at the same x for every session
    regardless of how long its title is. Retired/missing rows are colour-coded
    in addition to their text badges so they stand out in a long list. */
-.lm-owner-list { max-height: 260px; }
+.lm-owner-list { max-height: 300px; width: 100%; }
 .lm-owner-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-family: inherit; }
 .lm-owner-search, .lm-owner-select { border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); border-radius: 6px; padding: 2px 7px; font: inherit; font-size: 11px; min-width: 0; }
 .lm-owner-search { flex: 1 1 120px; }
 .lm-owner-select { flex: 0 0 auto; }
 .lm-owner-item { flex-wrap: nowrap; gap: 8px; font-family: inherit; border-left: 2px solid transparent; padding-left: 6px; }
+/* At mid widths the two-column grid squeezes the owner column; let the three
+   actions drop to a second line rather than truncating the title to nothing. */
+@media (min-width: 980px) and (max-width: 1180px) {
+  .lm-owner-item { flex-wrap: wrap; }
+  .lm-owner-actions { justify-content: flex-start; width: 100%; }
+}
 .lm-owner-main { flex: 1 1 auto; min-width: 0; overflow: hidden; }
 .lm-owner-title { font-size: 11px; color: var(--dsw-alias-label-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lm-owner-meta { font-size: 10px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lm-owner-actions { flex: 0 0 74px; display: flex; justify-content: flex-end; }
-.lm-owner-actions .lm-btn { min-width: 68px; padding: 2px 6px; font-size: 11px; }
+.lm-owner-actions { flex: 0 0 auto; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px; }
+.lm-owner-actions .lm-btn { min-width: 0; padding: 2px 6px; font-size: 11px; }
 .lm-owner-retired { border-left-color: var(--dsw-alias-state-warn-primary); }
 .lm-owner-retired .lm-owner-title { color: var(--dsw-alias-state-warn-primary); }
 .lm-owner-missing { border-left-color: var(--dsw-alias-state-error-primary); }
@@ -1138,6 +1205,24 @@ async function postMemoryGC(sessionId, apply) {
   return result
 }
 
+/** Ask the host to reveal the memory folder in the OS file manager. */
+async function postMemoryReveal(sessionId) {
+  const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+  const response = await fetch(`/lazymemory/reveal${query}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({}),
+  })
+  let result
+  try {
+    result = await response.json()
+  } catch {
+    throw new Error(`HTTP ${response.status}`)
+  }
+  if (result?.ok !== true) throw new Error(result?.error ?? `HTTP ${response.status}`)
+  return result
+}
+
 /** Format an age in ms as a short human string. */
 function formatAge(ms, t) {
   if (!Number.isFinite(ms)) return t('viewAgeUnknown')
@@ -1202,8 +1287,9 @@ function TierBar({ t, tiers, tokens, total, tokenTotal }) {
 }
 
 /** Overview card: tier distribution, index budget and lookup budgets. */
-function OverviewCard({ t, state }) {
+function OverviewCard({ t, state, onRevealStorage, revealBusy }) {
   const h = React.createElement
+  const storage = state.storage
   const tiers = state.tiers ?? {}
   const tokens = state.tierTokens ?? {}
   const total = state.totals?.nodes ?? 0
@@ -1263,7 +1349,15 @@ function OverviewCard({ t, state }) {
           recall: state.budgets?.totalLookups?.recalls ?? 0,
           search: state.budgets?.totalLookups?.search ?? 0,
           trace: state.budgets?.totalLookups?.trace ?? 0,
-        })))))
+        })),
+        storage ? h('div', { className: 'lm-storage' },
+          h('span', { className: 'lm-hint' }, t('viewStoragePath', { path: storage.path || storage.folder || '—' })),
+          storage.canReveal && typeof onRevealStorage === 'function'
+            ? h('button', {
+              type: 'button', className: 'lm-btn', disabled: revealBusy === true,
+              onClick: onRevealStorage,
+            }, t(revealBusy === true ? 'viewStorageRevealing' : 'viewStorageReveal'))
+            : null) : null)))
 }
 
 /**
@@ -1472,6 +1566,12 @@ function OwnerList({ t, owners, busy, onAction, ownerQuery, setOwnerQuery, owner
       ? h('div', { className: 'lm-hint' }, t('viewMaintOwnerNone'))
       : ordered.map(owner => {
         const statusClass = owner.retired ? ' lm-owner-retired' : owner.missing ? ' lm-owner-missing' : ''
+        // A human-facing label for confirms and aria-labels: the row shows the
+        // title prominently, so the confirmation must name the same thing.
+        const label = owner.title || owner.id
+        // Prefer the reachable count for confirms: that is what the action
+        // actually touches, not the store-wide count shown in the row.
+        const affected = Number.isFinite(owner.visibleNodes) ? owner.visibleNodes : (owner.nodes ?? 0)
         return h('div', { key: owner.id, className: `lm-maint-item lm-owner-item${statusClass}` },
           h('span', { className: 'lm-owner-main' },
             h('div', { className: 'lm-owner-title' }, owner.title || owner.id,
@@ -1489,7 +1589,48 @@ function OwnerList({ t, owners, busy, onAction, ownerQuery, setOwnerQuery, owner
                   onAction(owner.retired ? 'unretireSession' : 'retireSession', owner.id)
                 }
               },
-            }, owner.retired ? t('viewMaintUnretire') : t('viewMaintRetire'))))
+            }, owner.retired ? t('viewMaintUnretire') : t('viewMaintRetire')),
+            // A session confirmed gone from storage still owns nodes here, but
+            // those nodes are unreachable from every live space — that is why
+            // the normal batch buttons are hidden. Offer a dedicated action that
+            // deletes them space-independently (host-side it re-verifies the
+            // owner is genuinely absent before deleting anything).
+            owner.missing === true && (owner.nodes ?? 0) > 0
+              ? h('button', {
+                type: 'button', className: 'lm-btn lm-btn-danger', disabled: busy,
+                title: t('viewMaintBatchHint'),
+                'aria-label': t('viewMaintDeleteMissing', { id: label }),
+                onClick: () => {
+                  if (typeof window === 'undefined' || window.confirm(t('viewMaintDeleteMissingConfirm', { id: label, count: owner.nodes ?? 0 }))) {
+                    onAction('deleteMissingOwnerNodes', owner.id)
+                  }
+                },
+              }, t('viewMaintDeleteMissing'))
+              : null,
+            // The owner list is store-wide, but bulk delete/archive is confined
+            // to this session's visible space. Hide both destructive controls for
+            // unreachable owners instead of offering an action that always fails.
+            owner.visibleNodes === 0 ? null : h(React.Fragment, null,
+              h('button', {
+                type: 'button', className: 'lm-btn', disabled: busy,
+                title: t('viewMaintBatchHint'),
+                'aria-label': t('viewMaintArchiveLabel', { id: label }),
+                onClick: () => {
+                  if (typeof window === 'undefined' || window.confirm(t('viewMaintArchiveConfirm', { id: label, count: affected }))) {
+                    onAction('archiveSessionNodes', owner.id)
+                  }
+                },
+              }, t('viewMaintArchiveSession')),
+              h('button', {
+                type: 'button', className: 'lm-btn lm-btn-danger', disabled: busy,
+                title: t('viewMaintBatchHint'),
+                'aria-label': t('viewMaintDeleteLabel', { id: label }),
+                onClick: () => {
+                  if (typeof window === 'undefined' || window.confirm(t('viewMaintDeleteConfirm', { id: label, count: affected }))) {
+                    onAction('deleteSessionNodes', owner.id)
+                  }
+                },
+              }, t('viewMaintDeleteSession')))))
       })))
 }
 
@@ -1500,11 +1641,13 @@ function OwnerList({ t, owners, busy, onAction, ownerQuery, setOwnerQuery, owner
  */
 function MaintenanceCard({
   t, maintenance, onAction, onRefresh, busy,
-  gcPreview, gcBusy, onGCPreview, onGCApply,
+  gcPreview, gcBusy, onGCPreview, onGCApply, gcConfig,
 }) {
   const h = React.createElement
   const counts = maintenance?.counts
-  const [open, setOpen] = React.useState(null)
+  // Owners open by default so the wide left column is never an empty shell;
+  // the other categories stay collapsed until asked for.
+  const [open, setOpen] = React.useState('owners')
   const [ownerQuery, setOwnerQuery] = React.useState('')
   const [ownerStatus, setOwnerStatus] = React.useState('all')
 
@@ -1540,42 +1683,54 @@ function MaintenanceCard({
             key: item.key,
             className: `lm-mchip${item.hot === true && item.count > 0 ? ' lm-mchip-hot' : ''}`,
           }, item.label, ' ', h('b', null, item.count)))),
-        h('div', { className: 'lm-maint-groups' }, groups.map(group => {
-          if (group.ids.length === 0) return null
-          const expanded = open === group.key
-          return h('div', { key: group.key, className: 'lm-maint-group' },
-            h('button', {
-              type: 'button', className: 'lm-btn', disabled: busy,
-              onClick: () => setOpen(expanded ? null : group.key),
-            }, `${group.label} (${group.ids.length}) ${expanded ? '▾' : '▸'}`),
-            expanded ? h('div', { className: 'lm-maint-list' }, group.ids.map((id, index) => {
-              const nodeId = group.actions ? String(id).split(' → ')[0] : null
-              return h('div', { key: `${group.key}-${index}`, className: 'lm-maint-item' },
-                h('span', null, String(id)),
-                group.actions ? h('span', { className: 'lm-actions' },
-                  h('button', {
-                    type: 'button', className: 'lm-btn', disabled: busy,
-                    onClick: () => onAction('pin', nodeId),
-                  }, t('viewActionPin')),
-                  h('button', {
-                    type: 'button', className: 'lm-btn lm-btn-danger', disabled: busy,
-                    onClick: () => {
-                      if (typeof window === 'undefined' || window.confirm(t('viewActionConfirm', { id: nodeId }))) {
-                        onAction('forget', nodeId, 'node')
-                      }
-                    },
-                  }, t('viewActionForget'))) : null)
-            })) : null)
-        }))),
-        (maintenance?.owners ?? []).length > 0 ? h('div', { className: 'lm-maint-group' },
-          h('button', {
-            type: 'button', className: 'lm-btn', disabled: busy,
-            onClick: () => setOpen(open === 'owners' ? null : 'owners'),
-          }, `${t('viewMaintOwners')} (${maintenance.owners.length}) ${open === 'owners' ? '▾' : '▸'}`),
-          open === 'owners' ? h(OwnerList, {
-            t, owners: maintenance.owners, busy, onAction, ownerQuery, setOwnerQuery, ownerStatus, setOwnerStatus,
-          }) : null) : null,
-        h('div', { className: 'lm-maint-gc' },
+        h('div', { className: 'lm-maint-body' },
+          // Left column: the owner list gets the full column width so the long
+          // session rows and their three actions fill the panel instead of
+          // leaving empty space to the right.
+          h('div', { className: 'lm-maint-left' },
+            (maintenance?.owners ?? []).length > 0 ? h('div', { className: 'lm-maint-section' },
+              h('button', {
+                type: 'button', className: 'lm-btn', disabled: busy,
+                onClick: () => setOpen(open === 'owners' ? null : 'owners'),
+              }, `${t('viewMaintOwners')} (${maintenance.owners.length}) ${open === 'owners' ? '▾' : '▸'}`),
+              open === 'owners' ? h(OwnerList, {
+                t, owners: maintenance.owners, busy, onAction, ownerQuery, setOwnerQuery, ownerStatus, setOwnerStatus,
+              }) : null) : null),
+          // Right column: audit categories and the bounded expiry controls.
+          h('div', { className: 'lm-maint-right' },
+            h('div', { className: 'lm-maint-groups' }, groups.map(group => {
+              if (group.ids.length === 0) return null
+              const expanded = open === group.key
+              return h('div', { key: group.key, className: 'lm-maint-group' },
+                h('button', {
+                  type: 'button', className: 'lm-btn', disabled: busy,
+                  onClick: () => setOpen(expanded ? null : group.key),
+                }, `${group.label} (${group.ids.length}) ${expanded ? '▾' : '▸'}`),
+                expanded ? h('div', { className: 'lm-maint-list' }, group.ids.map((id, index) => {
+                  const nodeId = group.actions ? String(id).split(' → ')[0] : null
+                  return h('div', { key: `${group.key}-${index}`, className: 'lm-maint-item' },
+                    h('span', null, String(id)),
+                    group.actions ? h('span', { className: 'lm-actions' },
+                      h('button', {
+                        type: 'button', className: 'lm-btn', disabled: busy,
+                        onClick: () => onAction('pin', nodeId),
+                      }, t('viewActionPin')),
+                      h('button', {
+                        type: 'button', className: 'lm-btn lm-btn-danger', disabled: busy,
+                        onClick: () => {
+                          if (typeof window === 'undefined' || window.confirm(t('viewActionConfirm', { id: nodeId }))) {
+                            onAction('forget', nodeId, 'node')
+                          }
+                        },
+                      }, t('viewActionForget'))) : null)
+                })) : null)
+            }))),
+            h('div', { className: 'lm-maint-gc' },
+          gcConfig && gcConfig.enabled === false
+            ? h('div', { className: 'lm-hint' }, t('viewGCConfigOff'))
+            : gcConfig && gcConfig.dryRun === true
+              ? h('div', { className: 'lm-hint' }, t('viewGCConfigDry'))
+              : null,
           h('div', { className: 'lm-actions' },
             h('span', { className: 'lm-hint' }, t('viewGCLabel')),
             h('button', {
@@ -1596,6 +1751,8 @@ function MaintenanceCard({
             (gcPreview.candidates ?? []).map((candidate, index) => h('div', {
               key: `${candidate.id}-${index}`, className: 'lm-maint-item',
             }, `${candidate.id} · ${candidate.sessionId} · ${candidate.tier} · value ${candidate.value ?? candidate.importance}`)))),
+          ),
+        ),
     h('div', { className: 'lm-hint' }, t('viewMaintenanceHint')))
 }
 
@@ -1681,6 +1838,17 @@ function MemoryView(props) {
       .finally(() => setGCBusy(false))
   }, [sessionId, t, refresh])
 
+  const runRevealStorage = React.useCallback(() => {
+    setActionBusy(true)
+    postMemoryReveal(sessionId)
+      .then(() => setActionResult({ ok: true, text: t('viewStorageRevealDone') }))
+      .catch((cause) => setActionResult({
+        ok: false,
+        text: t('viewStorageRevealFailed', { error: cause instanceof Error ? cause.message : String(cause) }),
+      }))
+      .finally(() => setActionBusy(false))
+  }, [sessionId, t])
+
   React.useEffect(() => {
     refresh(false)
     // Poll only while the tab is visible; a stale snapshot on a hidden tab is
@@ -1700,16 +1868,20 @@ function MemoryView(props) {
       h('button', {
         type: 'button', className: 'lm-btn', disabled: busy, onClick: () => refresh(),
       }, t('viewRefresh'))),
-    error !== null ? h('div', { className: 'lm-err' }, t('viewError', { error })) : null,
+    error !== null ? h('div', { className: 'lm-err', role: 'alert' }, t('viewError', { error })) : null,
+    // Announce batch-action results (including skipped pinned/global counts)
+    // to screen readers; the click target lives far below this summary line.
     actionResult !== null ? h('div', {
       className: actionResult.ok ? 'lm-hint' : 'lm-err',
+      role: actionResult.ok ? 'status' : 'alert',
+      'aria-live': actionResult.ok ? 'polite' : 'assertive',
     }, actionResult.text) : null,
     state === null && error === null
       ? h('p', { className: 'lm-muted' }, t('viewLoading'))
       : state === null
         ? null
         : h(React.Fragment, null,
-        h(OverviewCard, { t, state }),
+        h(OverviewCard, { t, state, onRevealStorage: runRevealStorage, revealBusy: actionBusy }),
         // Browser and detail lead: they are what the panel exists for. The
         // detail panel is sticky beside the grid on wide viewports.
         h('div', { className: 'lm-split' },
@@ -1723,6 +1895,7 @@ function MemoryView(props) {
           t, maintenance: state.maintenance, onAction: runAction,
           onRefresh: () => refresh(true), busy: actionBusy,
           gcPreview, gcBusy, onGCPreview: runGCPreview, onGCApply: runGCApply,
+          gcConfig: state.gcConfig,
         }),
         h('section', { className: 'lm-card' },
           h('div', { className: 'lm-card-title' }, t('viewIndex')),

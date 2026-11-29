@@ -121,7 +121,7 @@ value is shown before loading so you can decide whether to spend desire. Treat t
   emitted permutation can flip without any information changing; hashing the
   rendered order treated that permutation as news and re-sent the whole index.
   `hash` (ordered) stays the message identity and feeds `bumpKey`.
-- `injectIndexMaxTokens` (600) and `indexMaxNodes` (40) are what bound the cost;
+- `injectIndexMaxTokens` (1500) and `indexMaxNodes` (40) are what bound the cost;
   the saving comes from printing one line per node instead of whole bodies.
 - The injected message keeps `{kind: 'lazy-memory', form: 'snapshot'}`, so
   supersede semantics and self-ingestion filtering (`SOURCE_KIND`) keep working.
