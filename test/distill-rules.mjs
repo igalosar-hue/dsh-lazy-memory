@@ -112,6 +112,31 @@ test('importanceFromText spreads nodes across buckets instead of pinning 0', () 
   assert.ok(heavy >= decision && decision >= narration)
 })
 
+test('tool results are data, not decisions, even when full of code keywords', () => {
+  // A grep result naturally contains "changed", "removed", "added", "error",
+  // paths and versions. Those are reports ABOUT the work, so they must never
+  // outrank a genuine user decision for durable signal.
+  const decision = 'User: We decided to keep the SQLite backend; v0.8.0 is confirmed.'
+  const grep = 'Tool(bash): Found 9 matches in lib/settings.js Line 18: changed removed added error fails 0.8.0'
+  assert.equal(scoreLine(grep), 0, 'a successful tool result should carry no durable signal')
+  assert.ok(scoreLine(decision) > scoreLine(grep))
+  // A failed tool is worth remembering that something broke, but not more than
+  // a decision. Both the raw and the rewritten (`Failed tool …`) forms count.
+  const rawFailed = 'Tool(bash failed): command not found'
+  const rewritten = 'Failed tool bash: command not found'
+  assert.equal(scoreLine(rawFailed), 4)
+  assert.equal(scoreLine(rewritten), 4)
+  assert.ok(scoreLine(decision) > scoreLine(rawFailed))
+  // A body made only of tool output must not be rated as high-value memory.
+  const toolBody = [
+    '- Tool(bash): Found 9 matches changed removed added error fails',
+    '- Tool(read): <path>lib/settings.js</path> Line 18: v0.8.0',
+    '- Tool(grep): error fails broken unresolved',
+  ].join('\n')
+  assert.ok(importanceFromText(toolBody) <= 1,
+    `tool-only body should stay low, got ${importanceFromText(toolBody)}`)
+})
+
 test('importanceFromText is stable for identical text', () => {
   const text = '- decided to keep the tail window out of mid-turn scheduling'
   assert.equal(importanceFromText(text), importanceFromText(text))
