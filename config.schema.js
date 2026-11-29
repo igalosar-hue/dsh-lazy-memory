@@ -194,9 +194,9 @@ export const Config = z.object({
   shortBudgetPerOwner: z.boolean().default(true).volatile()
     .description('Budget short-tier nodes per owning session so shared spaces cannot demote a neighbour. '
       + 'Permanent nodes join the running session\'s budget rather than getting one of their own.'),
-  perSessionUsage: z.boolean().default(false).volatile()
+  perSessionUsage: z.boolean().default(true).volatile()
     .description('Rank activation on each session\'s own usage signals instead of global totals, so memory '
-      + 'heavily used in one session is not ranked as hot in another. Off by default.'),
+      + 'heavily used in one session is not ranked as hot in another.'),
   indexExternalMaxNodes: z.number().default(4).volatile()
     .description('Maximum other-session nodes reserved in each session\'s index.'),
   indexExternalMaxRatio: z.number().default(0.15).volatile()
