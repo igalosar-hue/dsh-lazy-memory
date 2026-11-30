@@ -287,6 +287,13 @@ const TEXT = {
     viewStorageRevealDone: 'Folder opened in the file manager.',
     viewStorageRevealFailed: 'Could not open the folder: {error}',
     viewStorageUnknown: 'Storage location is not available on this host.',
+    viewStorageSize: 'Database: {bytes} · reclaimable: {free} ({ratio})',
+    viewVacuumLabel: 'Compact database',
+    viewVacuumHint: 'Deleting memory frees space inside the file but does not shrink it. Compacting rebuilds the database to return that space to the OS. All memory is preserved.',
+    viewVacuumConfirm: 'Compact the database now? This briefly locks storage; no memory is deleted. It may take a moment on large stores.',
+    viewVacuumRunning: 'Compacting…',
+    viewVacuumDone: 'Compacted: {before} → {after} ({reclaimed} reclaimed).',
+    viewVacuumUnavailable: 'Compacting is available only for the SQLite (home) store.',
     viewActions: 'Actions',
     viewActionPin: 'Pin',
     viewActionGlobalize: 'Make global',
@@ -608,6 +615,13 @@ const TEXT = {
     viewStorageRevealDone: '已在文件管理器中打开文件夹。',
     viewStorageRevealFailed: '无法打开文件夹：{error}',
     viewStorageUnknown: '当前主机无法获取存储位置。',
+    viewStorageSize: '数据库：{bytes} · 可回收：{free}（{ratio}）',
+    viewVacuumLabel: '压缩数据库',
+    viewVacuumHint: '删除记忆只会释放文件内部空间，不会缩小文件。压缩会重建数据库，把这部分空间归还给系统，记忆不会丢失。',
+    viewVacuumConfirm: '现在压缩数据库？此操作会短暂锁定存储，不会删除任何记忆。大型存储可能需要一点时间。',
+    viewVacuumRunning: '正在压缩…',
+    viewVacuumDone: '压缩完成：{before} → {after}（回收 {reclaimed}）。',
+    viewVacuumUnavailable: '仅 SQLite（主目录）存储支持压缩。',
     viewActions: '操作',
     viewActionPin: '固定',
     viewActionGlobalize: '设为全局',
@@ -1223,6 +1237,33 @@ async function postMemoryReveal(sessionId) {
   return result
 }
 
+/** Reclaim SQLite freelist pages (VACUUM) through the dedicated route. */
+async function postMemoryVacuum(sessionId) {
+  const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+  const response = await fetch(`/lazymemory/vacuum${query}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({}),
+  })
+  let result
+  try {
+    result = await response.json()
+  } catch {
+    throw new Error(`HTTP ${response.status}`)
+  }
+  if (result?.ok !== true) throw new Error(result?.error ?? `HTTP ${response.status}`)
+  return result
+}
+
+/** Format a byte count for display in the storage/vacuum panel. */
+function formatBytes(value) {
+  const n = Number(value ?? 0)
+  if (!Number.isFinite(n) || n <= 0) return '0 B'
+  if (n < 1024) return `${n} B`
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / 1048576).toFixed(2)} MB`
+}
+
 /** Format an age in ms as a short human string. */
 function formatAge(ms, t) {
   if (!Number.isFinite(ms)) return t('viewAgeUnknown')
@@ -1352,6 +1393,13 @@ function OverviewCard({ t, state, onRevealStorage, revealBusy }) {
         })),
         storage ? h('div', { className: 'lm-storage' },
           h('span', { className: 'lm-hint' }, t('viewStoragePath', { path: storage.path || storage.folder || '—' })),
+          storage.stats
+            ? h('span', { className: 'lm-hint' }, t('viewStorageSize', {
+              bytes: formatBytes(storage.stats.bytes),
+              free: formatBytes(storage.stats.freelistBytes),
+              ratio: `${Math.round((storage.stats.reclaimableRatio ?? 0) * 100)}%`,
+            }))
+            : null,
           storage.canReveal && typeof onRevealStorage === 'function'
             ? h('button', {
               type: 'button', className: 'lm-btn', disabled: revealBusy === true,
@@ -1642,6 +1690,7 @@ function OwnerList({ t, owners, busy, onAction, ownerQuery, setOwnerQuery, owner
 function MaintenanceCard({
   t, maintenance, onAction, onRefresh, busy,
   gcPreview, gcBusy, onGCPreview, onGCApply, gcConfig,
+  storage, onVacuum, vacuumBusy,
 }) {
   const h = React.createElement
   const counts = maintenance?.counts
@@ -1752,6 +1801,17 @@ function MaintenanceCard({
               key: `${candidate.id}-${index}`, className: 'lm-maint-item',
             }, `${candidate.id} · ${candidate.sessionId} · ${candidate.tier} · value ${candidate.value ?? candidate.importance}`)))),
           ),
+          // Compact: store-wide, SQLite only. Show only when the backend exposes
+          // stats so the JSON store never offers an action it cannot perform.
+          storage?.stats ? h('div', { className: 'lm-maint-gc' },
+            h('div', { className: 'lm-hint' }, t('viewVacuumHint')),
+            h('div', { className: 'lm-actions' },
+              h('button', {
+                type: 'button', className: 'lm-btn', 'data-action': 'vacuum',
+                title: t('viewVacuumLabel'),
+                disabled: busy || gcBusy || vacuumBusy === true,
+                onClick: onVacuum,
+              }, t(vacuumBusy === true ? 'viewVacuumRunning' : 'viewVacuumLabel')))) : null,
         ),
     h('div', { className: 'lm-hint' }, t('viewMaintenanceHint')))
 }
@@ -1849,6 +1909,28 @@ function MemoryView(props) {
       .finally(() => setActionBusy(false))
   }, [sessionId, t])
 
+  const runVacuum = React.useCallback(() => {
+    if (typeof window !== 'undefined' && !window.confirm(t('viewVacuumConfirm'))) return
+    setActionBusy(true)
+    postMemoryVacuum(sessionId)
+      .then((result) => {
+        setActionResult({
+          ok: true,
+          text: t('viewVacuumDone', {
+            before: formatBytes(result.before?.bytes),
+            after: formatBytes(result.after?.bytes),
+            reclaimed: formatBytes(result.reclaimedBytes),
+          }),
+        })
+        refresh(true)
+      })
+      .catch((cause) => setActionResult({
+        ok: false,
+        text: t('viewActionFailed', { error: cause instanceof Error ? cause.message : String(cause) }),
+      }))
+      .finally(() => setActionBusy(false))
+  }, [sessionId, t, refresh])
+
   React.useEffect(() => {
     refresh(false)
     // Poll only while the tab is visible; a stale snapshot on a hidden tab is
@@ -1896,6 +1978,7 @@ function MemoryView(props) {
           onRefresh: () => refresh(true), busy: actionBusy,
           gcPreview, gcBusy, onGCPreview: runGCPreview, onGCApply: runGCApply,
           gcConfig: state.gcConfig,
+          storage: state.storage, onVacuum: runVacuum, vacuumBusy: actionBusy,
         }),
         h('section', { className: 'lm-card' },
           h('div', { className: 'lm-card-title' }, t('viewIndex')),

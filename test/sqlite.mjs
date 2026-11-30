@@ -388,6 +388,38 @@ if (sqlite === undefined) {
       eventAt: (seq) => seq === 1 ? snap : plain,
     }), 1)
   })
+
+  await test('storageStats + compact report and reclaim the freelist', async () => {
+    const { store, dir } = await freshStore()
+    try {
+      // Create then delete many sizeable nodes so the file accumulates freelist
+      // pages (deletes never shrink the file with auto_vacuum=0).
+      for (let i = 0; i < 60; i += 1) {
+        await store.putNode(seedNode(`c${i}`, 'y'.repeat(600)))
+      }
+      for (let i = 0; i < 60; i += 1) await store.deleteNode(`c${i}`)
+
+      const before = store.storageStats()
+      assert.ok(before, 'storageStats returns stats for a SQLite store')
+      assert.equal(before.autoVacuum, 0)
+      assert.ok(before.bytes > 0)
+      assert.ok(before.freelistPages > 0, 'deletes leave pages on the freelist')
+      assert.ok(before.reclaimableRatio > 0 && before.reclaimableRatio <= 1)
+
+      const result = await store.compact()
+      assert.equal(result.before.freelistPages, before.freelistPages)
+      assert.equal(result.after.freelistPages, 0, 'VACUUM clears the freelist')
+      assert.ok(result.after.bytes <= result.before.bytes, 'file does not grow')
+      assert.ok(result.reclaimedBytes >= 0)
+      // Read model must survive compaction untouched.
+      assert.equal(store.listNodes().length, 0)
+      const after = store.storageStats()
+      assert.equal(after.freelistPages, 0)
+    } finally {
+      await store.close()
+      cleanup(dir)
+    }
+  })
 }
 
 console.log(`${passed} sqlite checks passed`)

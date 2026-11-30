@@ -806,6 +806,17 @@ session's own store on the Host side through `/lazymemory/reveal`, so the browse
 cannot reveal an arbitrary directory. Hosts without native path support omit the
 button.
 
+**Compacting the database (VACUUM).** Deleting memory frees pages inside the
+SQLite file for reuse but never shrinks it (`auto_vacuum` is off: WAL keeps
+reads fast). The Overview card shows the file size and how much is reclaimable;
+the Maintenance card offers a **Compact database** button when the store is
+SQLite. It runs through `/lazymemory/vacuum`: a short-lived second connection
+checkpoints WAL, runs `VACUUM`, then checkpoints again so the pages are actually
+returned to the OS. No memory is deleted and the in-memory read model is
+untouched. The workspace JSON backend has no such action and is refused rather
+than silently no-oping. On this deployment a live store with 28.9% freelist
+went from 8.14 MB to 5.69 MB (~2.5 MB reclaimed).
+
 **Session existence and retirement.** Maintenance (never the per-step hot path)
 can additionally resolve which session ids still exist by consulting
 `ctx.sessionQuery.listSessions()` (live + persisted sessions), falling back to

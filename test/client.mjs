@@ -764,6 +764,65 @@ await checkAsync('the three host routes are called with the right method, query,
   }
 })
 
+await checkAsync('the maintenance panel offers a compact action for SQLite storage', async () => {
+  const calls = []
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  const state = {
+    ok: true,
+    session: { id: 's 1', shortId: 's 1', cwd: null },
+    settings: { distillMode: 'rules' },
+    totals: { nodes: 0, blocks: 0, pinned: 0, tokens: 0 },
+    tiers: { short: 0, long: 0, archived: 0 },
+    tierTokens: { short: 0, long: 0, archived: 0 },
+    index: { lines: 0, tokens: 0, hidden: 0, text: '', regime: 'cold', externalCap: 0 },
+    budgets: {},
+    nodes: [], blocks: [],
+    maintenance: { counts: {}, pruneCandidates: [], orphans: [], protectedOrphans: [], dangling: [], cycles: [], staleSessionNodes: [] },
+    storage: {
+      path: 'C:\\memory.sqlite', backend: 'home sqlite', canReveal: false,
+      stats: { bytes: 8531968, freelistBytes: 2464153, reclaimableRatio: 0.289, autoVacuum: 0 },
+    },
+  }
+  const reply = (payload) => ({ status: 200, json: async () => payload })
+  const previousFetch = globalThis.fetch
+  const previousConfirm = globalThis.window.confirm
+  globalThis.window.confirm = () => true
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options })
+    if (url.startsWith('/lazymemory/state')) return reply(state)
+    if (url.startsWith('/lazymemory/vacuum')) return reply({
+      ok: true, applied: true,
+      before: { bytes: 8531968 }, after: { bytes: 5967872 }, reclaimedBytes: 2564096,
+      text: 'compacted',
+    })
+    return reply({ ok: false, error: `unexpected ${url}` })
+  }
+  // Slot order: locale, state, error, busy, selectedId, actionBusy, actionResult,
+  // gcPreview, gcBusy.
+  useStateOverrides = [0, state, null, false, null, false, null, null, false]
+  useStateIndex = 0
+  try {
+    const tree = flatten(view.component({ sessionId: 's 1' }))
+    const text = tree.text.join(' ') + ' ' + JSON.stringify(tree.props)
+    assert(text.includes('8.14 MB'), 'storage panel did not show the file size')
+    assert(text.includes('2.35 MB'), 'storage panel did not show reclaimable bytes')
+    const compact = tree.props.find((props) => props['data-action'] === 'vacuum'
+      && typeof props.onClick === 'function')
+    assert(compact !== undefined, 'the compact control did not render for a SQLite store')
+    compact.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert(calls.some((call) => call.url === '/lazymemory/vacuum?sessionId=s%201'),
+      `vacuum route not called: ${JSON.stringify(calls.map(c => c.url))}`)
+    assert(calls.some((call) => call.url.startsWith('/lazymemory/vacuum') && call.options?.method === 'POST'))
+  } finally {
+    globalThis.fetch = previousFetch
+    if (previousConfirm === undefined) delete globalThis.window.confirm
+    else globalThis.window.confirm = previousConfirm
+    useStateOverrides = null
+    useStateIndex = 0
+  }
+})
+
 if (failures > 0) {
   console.error(`\n${failures} client check(s) failed`)
   process.exit(1)
