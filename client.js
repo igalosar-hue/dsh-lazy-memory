@@ -271,6 +271,13 @@ const TEXT = {
     viewMaintDeleteMissingConfirm: 'Session "{id}" is gone from storage but still has {count} nodes. Delete them now? This cannot be undone. Pinned and global nodes are skipped.',
     viewMaintDeleteMissingDone: 'Deleted {count} node(s) for that session.',
     viewMaintBatchHint: 'Bulk actions affect every node this session can see in the current space and skip pinned/global nodes.',
+    viewMaintArchiveAllSpaces: 'Archive all (all spaces)',
+    viewMaintDeleteAllSpaces: 'Delete all (all spaces)',
+    viewMaintArchiveAllSpacesLabel: 'Archive all memory for {id} across all spaces',
+    viewMaintDeleteAllSpacesLabel: 'Delete all memory for {id} across all spaces',
+    viewMaintArchiveAllSpacesConfirm: 'Archive ALL {count} node(s) for "{id}" across every workspace space? Bodies move to the archive where supported; pinned and global nodes are skipped.',
+    viewMaintDeleteAllSpacesConfirm: 'Delete ALL {count} node(s) for "{id}" across every workspace space? This cannot be undone. Pinned and global nodes are skipped.',
+    viewMaintBatchAllSpacesHint: 'This owner lives in another workspace; these actions affect its nodes in ALL spaces.',
     viewMaintRerun: 'Re-run audit',
     viewGCLabel: 'Expiry (GC)',
     viewGCPreview: 'Preview expiry',
@@ -599,6 +606,13 @@ const TEXT = {
     viewMaintDeleteMissingConfirm: '会话“{id}”已不在存储中，但其记忆仍有 {count} 个节点。现在删除这些节点？此操作无法撤销；置顶和全局节点会跳过。',
     viewMaintDeleteMissingDone: '已删除该会话的 {count} 个节点。',
     viewMaintBatchHint: '批量操作作用于当前空间中本会话可见的全部节点，并跳过置顶/全局节点。',
+    viewMaintArchiveAllSpaces: '全部归档（所有空间）',
+    viewMaintDeleteAllSpaces: '全部删除（所有空间）',
+    viewMaintArchiveAllSpacesLabel: '跨所有空间归档“{id}”的全部记忆',
+    viewMaintDeleteAllSpacesLabel: '跨所有空间删除“{id}”的全部记忆',
+    viewMaintArchiveAllSpacesConfirm: '跨所有工作区空间归档“{id}”的全部 {count} 个节点？支持时正文移入归档文件；置顶和全局节点会跳过。',
+    viewMaintDeleteAllSpacesConfirm: '跨所有工作区空间删除“{id}”的全部 {count} 个节点？此操作无法撤销。置顶和全局节点会跳过。',
+    viewMaintBatchAllSpacesHint: '该所有者位于其他工作区；这些操作会影响其在所有空间中的节点。',
     viewMaintRerun: '重新审计',
     viewGCLabel: '过期清理（GC）',
     viewGCPreview: '预览过期节点',
@@ -1654,6 +1668,32 @@ function OwnerList({ t, owners, busy, onAction, ownerQuery, setOwnerQuery, owner
                   }
                 },
               }, t('viewMaintDeleteMissing'))
+              : null,
+            // Owners whose nodes live only in another workspace space: the
+            // space-confined batch buttons below are hidden (they always fail),
+            // so offer explicit all-spaces variants behind a strong confirm.
+            owner.visibleNodes === 0 && (owner.nodes ?? 0) > 0 && !owner.missing
+              ? h(React.Fragment, null,
+                h('button', {
+                  type: 'button', className: 'lm-btn', disabled: busy,
+                  title: t('viewMaintBatchAllSpacesHint'),
+                  'aria-label': t('viewMaintArchiveAllSpacesLabel', { id: label }),
+                  onClick: () => {
+                    if (typeof window === 'undefined' || window.confirm(t('viewMaintArchiveAllSpacesConfirm', { id: label, count: owner.nodes ?? 0 }))) {
+                      onAction('archiveOwnerNodesAllSpaces', owner.id)
+                    }
+                  },
+                }, t('viewMaintArchiveAllSpaces')),
+                h('button', {
+                  type: 'button', className: 'lm-btn lm-btn-danger', disabled: busy,
+                  title: t('viewMaintBatchAllSpacesHint'),
+                  'aria-label': t('viewMaintDeleteAllSpacesLabel', { id: label }),
+                  onClick: () => {
+                    if (typeof window === 'undefined' || window.confirm(t('viewMaintDeleteAllSpacesConfirm', { id: label, count: owner.nodes ?? 0 }))) {
+                      onAction('deleteOwnerNodesAllSpaces', owner.id)
+                    }
+                  },
+                }, t('viewMaintDeleteAllSpaces')))
               : null,
             // The owner list is store-wide, but bulk delete/archive is confined
             // to this session's visible space. Hide both destructive controls for

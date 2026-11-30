@@ -73,7 +73,7 @@ await test('action whitelist is stable', () => {
   assert.deepEqual([...UI_ACTIONS], [
     'pin', 'unpin', 'swap', 'promote', 'forget', 'globalize', 'localize',
     'retireSession', 'unretireSession', 'deleteSessionNodes', 'archiveSessionNodes',
-    'deleteMissingOwnerNodes',
+    'deleteMissingOwnerNodes', 'deleteOwnerNodesAllSpaces', 'archiveOwnerNodesAllSpaces',
   ])
 })
 
@@ -212,6 +212,41 @@ await test('batch delete/archive touch only visible, unpinned nodes of one owner
     () => applyUIAction({ store, action: 'deleteSessionNodes', id: 's2', spaceId: 'ws:/work/a', sessionId: 's1' }),
     /no memory visible from this session's space/,
   )
+})
+
+await test('owner all-spaces archive/delete reaches other spaces, skipping pinned/global', async () => {
+  const store = mockStore()
+  // s2 owns n2 in a foreign space (ws:b), plus a pinned and a global node there.
+  store.nodes.set('n3', { id: 'n3', body: 'pinned', spaceId: 'ws:b', sessionId: 's2', pinned: true })
+  store.nodes.set('g2', { id: 'g2', body: 'global of s2', scope: 'permanent', sessionId: 's2' })
+
+  // The all-spaces archive reaches it, changes only the eligible node.
+  const archived = await applyUIAction({
+    store, action: 'archiveOwnerNodesAllSpaces', id: 's2', spaceId: 'ws:/work/a', sessionId: 's1',
+  })
+  assert.equal(archived.changed, 1)
+  assert.equal(archived.skipped, 2)
+  assert.equal(store.getNode('n2').tier, 'archived')
+  assert.equal(store.getNode('n2').state, 'archived')
+  assert.equal(store.getNode('n3').tier, undefined, 'pinned node was archived')
+  assert.equal(store.getNode('g2').tier, undefined, 'global node was archived')
+  assert.equal(store.getNode('n1').tier, undefined, 'the acting owner node was touched')
+  assert.match(archived.text, /across all spaces/)
+
+  // And the all-spaces delete removes it, still skipping pinned/global.
+  const deleted = await applyUIAction({
+    store, action: 'deleteOwnerNodesAllSpaces', id: 's2', spaceId: 'ws:/work/a', sessionId: 's1',
+  })
+  assert.equal(deleted.changed, 1)
+  assert(!store.nodes.has('n2'))
+  assert(store.nodes.has('n3'), 'pinned node must survive')
+  assert(store.nodes.has('g2'), 'global node must survive')
+
+  // An owner with no memory is a successful no-op.
+  const empty = await applyUIAction({
+    store, action: 'deleteOwnerNodesAllSpaces', id: 'ghost', spaceId: 'ws:/work/a', sessionId: 's1',
+  })
+  assert.equal(empty.changed, 0)
 })
 
 await test('deleteMissingOwnerNodes refuses when existence is unknown or the owner still exists', async () => {

@@ -522,7 +522,7 @@ check('retired and missing owners are colour-coded in the owner list', () => {
   }
 })
 
-check('unreachable owners hide batch actions but keep Retire', () => {
+check('unreachable owners get all-spaces batch actions but keep Retire', () => {
   const view = registrations.find(r => r.definition.name === 'conversation.view')
   const state = {
     ok: true, session: { id: 's1', shortId: 's1', cwd: null }, settings: { distillMode: 'rules' },
@@ -544,9 +544,16 @@ check('unreachable owners hide batch actions but keep Retire', () => {
   try {
     const tree = flatten(view.component({ sessionId: 's1' }))
     const labels = tree.props.map(p => p['aria-label']).filter(Boolean)
-    // Only the reachable owner's batch buttons exist.
+    // The reachable owner keeps the normal space-confined batch buttons.
     assert(labels.some(l => l.includes('Reachable session')), 'reachable owner batch button missing')
-    assert(!labels.some(l => l.includes('Other workspace')), 'unreachable owner still offers batch actions')
+    assert(!labels.some(l => l.includes('Reachable session') && l.includes('跨所有空间')),
+      'reachable owner should not get the all-spaces variants')
+    // The out-of-space owner gets the explicit all-spaces variants instead of
+    // the normal ones (which would always fail with "no visible memory").
+    assert(labels.some(l => l.includes('Other workspace') && l.includes('跨所有空间')),
+      `out-of-space owner missing all-spaces batch buttons: ${JSON.stringify(labels)}`)
+    assert(!labels.some(l => l.includes('Other workspace') && !l.includes('跨所有空间')),
+      'out-of-space owner still offers a space-confined batch action')
     // Both owners still have a Retire toggle (non-destructive, store-wide).
     const actions = tree.props.filter(p => p.className === 'lm-owner-actions')
     assert(actions.length === 2, `expected 2 action columns, got ${actions.length}`)
