@@ -219,6 +219,16 @@ otherwise                       → ln(1 + accessCount)
 `incomingRefs` counts distinct *other* nodes whose links point at this one, so being
 referenced from an episode is worth more than being merely recent.
 
+**Importance = text-derived bucket protected by a capped floor.** `effectiveImportance`
+is `max(importanceFromText(body), mechanicalFloor)`. The floor adds at most
+`floorMaxBucket` (default 1) — it is a small protection against a freshly-written node
+drifting to zero, not a full-range score. It counts recency and a link from a curated
+(`fact`/`topic`) kind; `injectCount` is deliberately excluded because re-injection is a
+consequence of ranking, not evidence of value (using it froze the index on its earliest
+winners). On a mature store the uncapped additive floor put ~93% of nodes at value 3,
+flattening index ranking, prune, demotion and GC into ties; capping it restores the
+text-derived spread (e.g. 47% / 20% / 34% across values 1 / 2 / 3).
+
 **Access is open; volume is budgeted.** `memory_recall` accepts any node id. There is
 no focus allowlist and no override budget: what the model sees by default is decided
 by the injected index, not by a precomputed set of readable ids. A node found through
@@ -584,7 +594,8 @@ compaction reuses the host's summarizer and never uses `provider` / `model`.
 | `legacyBackfillOnLoad` | `true` | Re-home legacy per-session nodes into their folder space at load |
 | `floorRecencyWindowMs` | `86400000` | Recency floor window |
 | `floorRefThreshold` | `1` | Incoming-reference floor gate |
-| `floorInjectThreshold` | `2` | Re-injection floor gate |
+| `floorInjectThreshold` | `2` | Legacy re-injection gate (accepted, no longer scored) |
+| `floorMaxBucket` | `1` | Max importance bucket the mechanical floor may add (keep low so text-derived importance discriminates) |
 | `maintenanceOnLoad` | `true` | Log a read-only report at load |
 | `orphanImportanceThreshold` | `2` | Importance at or above which an orphan is protected |
 | `pruneCandidateImportanceMax` | `0` | Prune-candidate ceiling |

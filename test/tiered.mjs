@@ -61,14 +61,19 @@ await test('bucket helpers clamp and map legacy values', () => {
   assert.equal(clampUnit(0.5, 1), 0.5)
 })
 
-await test('mechanical floor rises with recency, references, and re-injections', () => {
+await test('mechanical floor rises with recency and references but stays capped low', () => {
   const all = [
-    { id: 'a', kind: 'episode', links: { child: 'n' }, createdAt: 0, lastAccessedAt: 0 },
+    { id: 'a', kind: 'topic', links: { child: 'n' }, createdAt: 0, lastAccessedAt: 0 },
     { id: 'n', kind: 'fact', links: {}, createdAt: 0, lastAccessedAt: Date.now(), injectCount: 3 },
   ]
+  // Default cap is 1: the floor is a small protection, never the discriminator.
   const floor = mechanicalFloor(all[1], all, Date.now())
-  assert.ok(floor >= 3)
-  assert.equal(effectiveImportance({ ...all[1], importance: 1 }, all, Date.now()), 3)
+  assert.equal(floor, 1)
+  // Even with every signal firing, the default floor cannot outrank text.
+  assert.equal(effectiveImportance({ ...all[1], importance: 3 }, all, Date.now()), 3)
+  assert.equal(effectiveImportance({ ...all[1], importance: 1 }, all, Date.now()), 1)
+  // Legacy additive behaviour is still available when explicitly requested.
+  assert.equal(mechanicalFloor(all[1], all, Date.now(), { floorMaxBucket: 3 }), 3)
 })
 
 await test('mechanical floor honors the user-facing floor* config keys', () => {
@@ -77,22 +82,28 @@ await test('mechanical floor honors the user-facing floor* config keys', () => {
   // names, so every user override was silently ignored.
   const now = 1_000_000
   const node = { id: 'n', kind: 'fact', body: 'x', createdAt: 0, lastAccessedAt: 0, injectCount: 0 }
-  const ref = { id: 'a', kind: 'episode', links: { child: 'n' }, createdAt: 0 }
+  const ref = { id: 'a', kind: 'topic', links: { child: 'n' }, createdAt: 0 }
   // Recency: a wide window grants +1 to an otherwise bare node; zero does not.
   assert.equal(mechanicalFloor(node, [], now, { floorRecencyWindowMs: 86400000 }), 1)
   assert.equal(mechanicalFloor(node, [], now, { floorRecencyWindowMs: 0 }), 0)
-  // References: 1 incoming episode link grants +1 ref and +1 citation; raising
-  // the threshold above the count suppresses BOTH (the citation bucket used to
-  // be ungated, which made floorRefThreshold a no-op). Recency is pinned off
-  // (window 0) so these assertions isolate the reference signals instead of
-  // silently absorbing the +1 recency bucket the node also earns.
-  assert.equal(mechanicalFloor(node, [ref], now, { floorRecencyWindowMs: 0, floorRefThreshold: 1 }), 2)
-  assert.equal(mechanicalFloor(node, [ref], now, { floorRecencyWindowMs: 0, floorRefThreshold: 2 }), 0)
-  // Re-injection: injectCount 3 crosses the default threshold 2 but not 4.
-  // Recency is pinned off again so only the injection bucket is measured.
+  // References: with the cap raised to 3, 1 incoming topic link grants +1 ref
+  // and +1 citation. Raising the threshold above the count suppresses BOTH
+  // (the citation bucket is gated by the reference count). Recency is pinned
+  // off (window 0) so these assertions isolate the reference signals.
+  assert.equal(mechanicalFloor(node, [ref], now, { floorMaxBucket: 3, floorRecencyWindowMs: 0, floorRefThreshold: 1 }), 2)
+  assert.equal(mechanicalFloor(node, [ref], now, { floorMaxBucket: 3, floorRecencyWindowMs: 0, floorRefThreshold: 2 }), 0)
+  // A default-kind (episode) reference is NOT a citation: it grants only the
+  // reference bucket, even with the cap raised.
+  const episodeRef = { id: 'b', kind: 'episode', links: { child: 'n' }, createdAt: 0 }
+  assert.equal(mechanicalFloor(node, [episodeRef], now, { floorMaxBucket: 3, floorRecencyWindowMs: 0, floorRefThreshold: 1 }), 1)
+  // Re-injections no longer feed the floor at all — doing so created a loop
+  // where index injection kept re-inflating value. The legacy threshold key is
+  // accepted but has no effect.
   const hot = { ...node, injectCount: 3 }
-  assert.equal(mechanicalFloor(hot, [], now, { floorRecencyWindowMs: 0 }), 1)
+  assert.equal(mechanicalFloor(hot, [], now, { floorRecencyWindowMs: 0 }), 0)
   assert.equal(mechanicalFloor(hot, [], now, { floorRecencyWindowMs: 0, floorInjectThreshold: 4 }), 0)
+  // The cap is configurable: 1 suppresses the citation bucket's extra point.
+  assert.equal(mechanicalFloor(node, [ref], now, { floorMaxBucket: 1, floorRecencyWindowMs: 0, floorRefThreshold: 1 }), 1)
 })
 
 await test('rankNodes precomputes value once per node with preserved ordering', () => {
@@ -801,6 +812,7 @@ await test('tiered config defaults are safe with the gate on and no flat mode', 
   assert.equal(c.orphanImportanceThreshold, 2)
   assert.equal(c.fullScanDesireMin, 3)
   assert.equal(c.floorRecencyWindowMs, 86400000)
+  assert.equal(c.floorMaxBucket, 1)
   assert.throws(() => validateConfig({ batchStrategy: 'wrong' }), /batchStrategy/)
   const custom = validateConfig({ trivialFloor: 2, orphanImportanceThreshold: 3 })
   assert.equal(custom.trivialFloor, 2)

@@ -118,7 +118,9 @@ export const Config = z.object({
   floorRefThreshold: z.number().default(1)
     .description('Incoming link count that gains one importance floor bucket.'),
   floorInjectThreshold: z.number().default(2)
-    .description('Index re-injection count that gains one importance floor bucket.'),
+    .description('Legacy re-injection threshold; retained for config compatibility but no longer scored (the floor must not feed on index injection).'),
+  floorMaxBucket: z.number().min(0).max(3).step(1).default(1)
+    .description('Maximum bucket the mechanical floor may add. Keep at 1 so text-derived importance discriminates; raise only to restore legacy additive behaviour.'),
   // Maintenance is a manual operation. Only the cheap, read-only report runs
   // automatically; clearing memory is always an explicit user/tool action.
   maintenanceOnLoad: z.boolean().default(true)
