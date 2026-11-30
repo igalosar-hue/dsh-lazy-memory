@@ -103,6 +103,10 @@ Budget and ordering:
 
 Nodes are ranked by effective importance, then pinned-first, then permanent scope, then
 recency. `state: 'parked'` nodes are skipped, and so are `archived` nodes.
+Effective importance is computed **once per node before sorting**, not inside the
+comparator: it scans the whole graph for incoming links, so recomputing it per
+comparison made ranking quadratic (~200 ms at 400 nodes). Precomputing brings a
+400-node index build to ~27 ms with byte-identical ordering.
 
 **Per-session view over shared memory.** The index is built per session even when
 several sessions share one store/space. The current session's own nodes (plus

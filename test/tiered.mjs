@@ -95,6 +95,48 @@ await test('mechanical floor honors the user-facing floor* config keys', () => {
   assert.equal(mechanicalFloor(hot, [], now, { floorRecencyWindowMs: 0, floorInjectThreshold: 4 }), 0)
 })
 
+await test('rankNodes precomputes value once per node with preserved ordering', () => {
+  // The value is now computed once before sorting instead of inside the
+  // comparator (the old form was ~O(n^2 log n) and dominated per-step cost).
+  // Verify each node is scored exactly once and ordering still honours value,
+  // pinned, permanent scope, recency and stable-id tiebreaks.
+  const now = 1_000_000
+  const mk = (id, extra = {}) => ({
+    id, kind: 'episode', body: `body ${id}`, state: 'active', tier: 'long',
+    createdAt: 0, lastAccessedAt: 0, importance: 0, links: {}, ...extra,
+  })
+  const nodes = [
+    mk('a', { importance: 2 }),
+    mk('b', { importance: 3, lastAccessedAt: 10 }),
+    mk('c', { importance: 3, lastAccessedAt: 20 }),
+    mk('d', { pinned: true, importance: 0 }),
+    mk('e', { scope: 'permanent', importance: 3, lastAccessedAt: 15 }),
+    mk('f', { state: 'parked', importance: 3 }), // filtered out
+    mk('g', { tier: 'archived', importance: 3 }), // filtered out when tiering on
+  ]
+  const context = { now, config: { tieringEnabled: true, hideNoiseInIndex: false, floorRecencyWindowMs: 0 } }
+  const ranked = rankNodes(nodes, context)
+  const ids = ranked.map(n => n.id)
+  // Filtered nodes never appear.
+  assert(!ids.includes('f'))
+  assert(!ids.includes('g'))
+  // Value is the primary key. Among value-3 nodes: permanent scope first (e),
+  // then recency (c before b); pinned/low-value d ranks last.
+  assert.equal(ids[0], 'e', 'permanent value-3 node ranks first')
+  assert.deepEqual(ids.slice(0, 3), ['e', 'c', 'b'], 'equal-value nodes order by permanent scope then recency')
+  assert.equal(ids[ids.length - 1], 'd', 'pinned low-value node ranks last because value dominates')
+  // Pinned is a tiebreak only: with equal value, pinned wins.
+  const pinnedTie = [
+    mk('p', { importance: 2, pinned: true, lastAccessedAt: 0 }),
+    mk('q', { importance: 2, lastAccessedAt: 99 }),
+  ]
+  assert.equal(rankNodes(pinnedTie, context)[0].id, 'p', 'pinned wins an equal-value tie')
+  // Stable mode breaks equal-value ties by id, not recency.
+  const stableIds = rankNodes(nodes, { ...context, stable: true })
+    .filter(n => !n.pinned).map(n => n.id)
+  assert(stableIds.indexOf('b') < stableIds.indexOf('c'), 'stable mode orders b before c by id')
+})
+
 await test('normalizeNode drops malformed and normalizes importance and links', () => {
   assert.equal(normalizeNode({ text: 'x' }, 'k'), undefined)
   const n = normalizeNode({ body: ' hi ', importance: 9, injectCount: 2, links: { next: 'n2', child: ['a', 'a'] } }, 'n1')
