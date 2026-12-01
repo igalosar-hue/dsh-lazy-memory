@@ -349,6 +349,25 @@ await test('index ranks by importance bucket then pinned then permanent', () => 
   assert.match(message.id, /-2$/)
 })
 
+await test('the external slot still renders when own nodes would fill the index', () => {
+  // Regression: externalCap was computed and advertised, but `considered` was
+  // [...own, ...externalSelected] and the loop cut on maxNodes, so once own
+  // nodes filled the index ZERO external lines rendered while externalCap still
+  // reported a reserved slot. The slot is now actually reserved.
+  const own = Array.from({ length: 30 }, (_, i) => node(`o${i}`, { sessionId: 'self', importance: 3, createdAt: 1000 + i }))
+  const other = Array.from({ length: 5 }, (_, i) => node(`x${i}`, { sessionId: 'other', importance: 3, createdAt: 2000 + i }))
+  const built = buildIndex({
+    sessionId: 'self', nodes: [...own, ...other],
+    maxTokens: 100000, maxNodes: 10, externalMaxNodes: 2, externalMaxRatio: 0.2,
+  })
+  const external = built.ids.filter(id => id.startsWith('x'))
+  assert.equal(built.externalCap, 2, 'the cap is advertised')
+  assert.equal(external.length, 2, 'and the reserved lines actually render')
+  assert.ok(built.ids.length <= 10, 'the node budget is still respected')
+  // Own nodes still lead the index.
+  assert.ok(built.ids.indexOf('o0') < built.ids.indexOf(external[0]))
+})
+
 await test('index is self-first with a bounded, stable external slot', () => {
   const own = Array.from({ length: 6 }, (_, i) => node(`o${i}`, { sessionId: 'self', importance: 1, createdAt: 1000 + i }))
   const other = Array.from({ length: 10 }, (_, i) => node(`x${i}`, { sessionId: 'other', importance: 3, createdAt: 2000 + i }))
