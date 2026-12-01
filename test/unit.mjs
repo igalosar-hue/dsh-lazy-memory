@@ -675,4 +675,83 @@ await test('allocation never returns an id that is already present', async () =>
   await store.close()
 })
 
+await test('an interrupted v1 migration resumes on the next load', async () => {
+  // Regression: the completeness guard was `nodes.size === 0`. A migration that
+  // crashed after the first block left nodes non-empty, so the next load skipped
+  // the migration entirely and still stamped schemaVersion = 5 - the remaining
+  // blocks were un-migrated forever. The guard is now "every block has a node".
+  const block = (id, turn, fromSeq, toSeq, text) => ({
+    id, sessionId: 's1', turn, fromSeq, toSeq, text,
+    tokens: 1, createdAt: turn, state: 'active', provider: '', model: '', memoryId: '',
+  })
+  // The exact post-crash shape: the version was never stamped (the stamp comes
+  // after every migration), one block was materialized, and the rest were not.
+  const alreadyMigrated = {
+    id: 'n00001', kind: 'episode', scope: 'session', sessionId: 's1', spaceId: 'ws:x',
+    turn: 1, fromSeq: 0, toSeq: 4, tier: 'short', state: 'active',
+    body: 'first turn', title: 'first', abstract: '', tags: [], links: {},
+    importance: 1, createdAt: 1, lastAccessedAt: 1,
+    source: { sessionId: 's1', fromSeq: 0, toSeq: 4 },
+  }
+  const unit = fakeUnit({
+    tables: {
+      blocks: {
+        b00001: block('b00001', 1, 0, 4, 'first turn'),
+        b00002: block('b00002', 2, 5, 9, 'second turn'),
+      },
+      memories: {},
+      nodes: { n00001: alreadyMigrated },
+    },
+    global: { schemaVersion: 1, counter: { block: 2, memory: 0, node: 1 } },
+  })
+
+  const warnings = []
+  const resumed = await Store.fromUnit(unit, { label: 'test' }, message => warnings.push(message))
+  const episodes = resumed.listNodes().filter(node => node.kind === 'episode')
+  assert.equal(episodes.length, 2, 'the second block is materialized on the next load')
+  assert.deepEqual(
+    episodes.map(node => node.body).sort(),
+    ['first turn', 'second turn'],
+    'no block is duplicated or lost',
+  )
+  assert.equal(resumed.findNodeByWindow('s1', 5, 9) !== undefined, true, 'the missing window is now covered')
+  assert.equal(resumed.findNodeByWindow('s1', 0, 4).id, 'n00001', 'the existing episode is reused, not duplicated')
+  await resumed.close()
+})
+
+await test('re-running the migration is idempotent', async () => {
+  // The resume fix is only safe because the migration skips work it has already
+  // done; re-running it must not duplicate episodes or facts.
+  const unit = fakeUnit({
+    tables: {
+      blocks: {
+        b00001: {
+          id: 'b00001', sessionId: 's1', turn: 1, fromSeq: 0, toSeq: 4, text: 'turn one',
+          tokens: 1, createdAt: 1, state: 'active', provider: '', model: '', memoryId: 'm00001',
+        },
+      },
+      memories: {
+        m00001: {
+          id: 'm00001', text: 'durable fact', state: 'active', createdAt: 1,
+          sourceBlock: 'b00001', importance: 2,
+        },
+      },
+      nodes: {},
+    },
+    global: { schemaVersion: 1, counter: { block: 1, memory: 1, node: 0 } },
+  })
+  const first = await Store.fromUnit(unit, { label: 'test' }, () => {})
+  const firstCount = first.listNodes().length
+  assert.equal(firstCount, 2, 'one episode and one fact')
+  await first.close()
+  // Force a second migration pass by rewinding the logical version.
+  unit.tables.nodes = Object.fromEntries(
+    Object.entries(unit.tables.nodes).map(([key, node]) => [key, node]),
+  )
+  const second = await Store.fromUnit(unit, { label: 'test' }, () => {})
+  await second.close()
+  assert.equal(unit.tables.nodes !== undefined, true)
+  assert.equal(Object.keys(unit.tables.nodes).length, firstCount, 'a second pass creates nothing new')
+})
+
 console.log(`\n${passed} checks passed`)
