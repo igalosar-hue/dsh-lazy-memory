@@ -1000,6 +1000,57 @@ await test('memory_trace stops at a matching node and settles the real hop count
   assert.deepEqual(misses, [], 'a successful walk charges no miss')
 })
 
+await test('a full scan requires a query and never charges misses for examined nodes', async () => {
+  // Regression: a full scan without `query` could never match, so it always fell
+  // through to the exhausted path and called bumpMiss on every node it merely
+  // looked at - one call could mass-demote the graph. It also never called
+  // settle(), so the provisional trace charge was never refunded.
+  const { createTieredTools } = await import('../lib/tiered-tools.js')
+  const mkNode = (id, overrides = {}) => normalizeNode({
+    id, kind: 'fact', scope: 'session', sessionId: 's-me', body: `body ${id}`,
+    title: id, abstract: id, tags: [], tier: 'short',
+    createdAt: 1, lastAccessedAt: 1, importance: 1, ...overrides,
+  }, id)
+  const map = new Map([1, 2, 3, 4, 5].map(n => {
+    const node = mkNode(`n0000${n}`, { title: `node ${n}` })
+    return [node.id, node]
+  }))
+  const misses = []
+  const settlements = []
+  const failures = []
+  const store = {
+    getNode: id => map.get(id),
+    listNodes: () => [...map.values()],
+    nodesForSession: () => [...map.values()],
+    touchNode: async id => map.get(id),
+    bumpMiss: async (ids) => { misses.push(...ids) },
+    recordTraceFailure: async entry => { failures.push(entry) },
+  }
+  const tools = createTieredTools({
+    resolveStore: async () => store,
+    config: () => ({ ...DEFAULTS, tieringEnabled: true, fullScanBudget: 100 }),
+    spaceIdOf: () => 'ws:proj',
+    sessionSeenOf: () => ({}),
+    settleTraceOf: (_session, visited) => settlements.push(visited),
+  })
+  const trace = tools.find(t => t.name === 'memory_trace')
+  const exec = { agent: { session: { id: 's-me' } } }
+
+  // No query: refused up front, without touching or charging anything.
+  const noQuery = await trace.execute({ mode: 'full', desire: 3, predictedValue: 3 }, exec)
+  assert.match(noQuery.text, /requires a query/)
+  assert.deepEqual(misses, [], 'a refused scan charges no miss')
+  assert.deepEqual(settlements, [], 'a refused scan settles nothing')
+
+  // A query that matches nothing: the scan runs, records a failure, and charges
+  // no miss on the nodes it examined.
+  const exhausted = await trace.execute({ mode: 'full', desire: 3, predictedValue: 3, query: 'no-such-term' }, exec)
+  assert.match(exhausted.text, /examined 5 nodes and found no match/)
+  assert.equal(failures.length, 1, 'the diagnostic is still recorded')
+  assert.deepEqual(misses, [], 'examined nodes are not misses')
+  assert.deepEqual(settlements, [5], 'the provisional charge is settled against the real scan length')
+})
+
 await test('memory_trace returns a resumable shortlist when the walk dead-ends', async () => {
   const { createTieredTools } = await import('../lib/tiered-tools.js')
   const mkNode = (id, overrides = {}) => normalizeNode({

@@ -341,6 +341,63 @@ await test('planStep opens a fresh guard window and tracks reminders per step', 
   gate.forget()
 })
 
+await test('a full scan is charged for the nodes it actually visits', () => {
+  // Regression: full mode was charged a flat `min(fullScanBudget, 8)` while the
+  // tool visits up to `fullScanBudget` (default 500) nodes. With a window wider
+  // than 8 the flat charge under-billed the work: two scans of 500 nodes each
+  // cost 16 of a 20-node window, so `maxTraceNodesPerWindow` bounded nothing.
+  const cfg = {
+    tieringEnabled: true, reminderEveryNSteps: 999, reminderMaxPerWindow: 0,
+    budgetWindowSteps: 4, maxRecallsPerStep: 5, maxBodyTokensPerStep: 1500,
+    maxTraceNodesPerWindow: 20, recallMaxChars: 4000, fullScanBudget: 500,
+    fullScanPredictedMin: 3, fullScanDesireMin: 3,
+  }
+  const gate = createGate(() => cfg)
+  const state = gate.stateOf('s1', 'ws:full')
+  state.guard.step = 1
+  assert.equal(
+    guardLookup({ state: state.guard, name: 'memory_trace', args: { mode: 'full', desire: 3, predictedValue: 3 }, cfg }),
+    undefined,
+    'the first full scan is admitted',
+  )
+  // One full scan can visit the whole window, so a second must be denied. The
+  // old flat charge of 8 would have admitted it (8 + 8 <= 20).
+  assert.match(
+    guardLookup({ state: state.guard, name: 'memory_trace', args: { mode: 'full', desire: 3, predictedValue: 3 }, cfg }) ?? '',
+    /trace-node budget exhausted/,
+    'a second full scan in the same window is denied',
+  )
+  gate.forget()
+})
+
+await test('the gate and the tool agree on when a trace is a full scan', () => {
+  // Regression: gate.js hard-coded `predicted >= 3 && desire >= 3` while
+  // chooseMode honoured fullScanPredictedMin / fullScanDesireMin. Lowering
+  // either threshold made the tool run a full scan that the gate charged as a
+  // chain walk, so the budget never saw the work.
+  const cfg = {
+    tieringEnabled: true, reminderEveryNSteps: 999, reminderMaxPerWindow: 0,
+    budgetWindowSteps: 4, maxRecallsPerStep: 5, maxBodyTokensPerStep: 1500,
+    maxTraceNodesPerWindow: 8, recallMaxChars: 4000, fullScanBudget: 500,
+    fullScanPredictedMin: 2, fullScanDesireMin: 2,
+  }
+  const gate = createGate(() => cfg)
+  const state = gate.stateOf('s1', 'ws:mode')
+  state.guard.step = 1
+  // desire 2 / predicted 2 is a full scan under the configured thresholds, so it
+  // must be charged like one and exhaust the 8-node window on the first call.
+  assert.equal(
+    guardLookup({ state: state.guard, name: 'memory_trace', args: { desire: 2, predictedValue: 2 }, cfg }),
+    undefined,
+  )
+  assert.match(
+    guardLookup({ state: state.guard, name: 'memory_trace', args: { desire: 2, predictedValue: 2 }, cfg }) ?? '',
+    /trace-node budget exhausted/,
+    'the configured thresholds are honoured by the gate',
+  )
+  gate.forget()
+})
+
 await test('cumulative lookup tally counts each tool and survives step resets', () => {
   const cfg = {
     tieringEnabled: true,
