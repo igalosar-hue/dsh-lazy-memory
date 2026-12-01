@@ -922,7 +922,6 @@ export async function apply(ctx, rawConfig) {
     if (settings.tieringEnabled === true) {
       try { await gate.maintainTiers({ store, sessionId, spaceId }) } catch (error) { warn(`gate maintenance: ${error instanceof Error ? error.message : String(error)}`) }
     }
-    const plan = gate.planStep({ store, sessionId, spaceId, turn, step: decision?.step ?? 0, query })
     const nodes = store.nodesForSession(sessionId, spaceId)
 
     const built = buildIndex({
@@ -934,6 +933,12 @@ export async function apply(ctx, rawConfig) {
       externalMaxNodes: settings.indexExternalMaxNodes,
       externalMaxRatio: settings.indexExternalMaxRatio,
       maturity: maturityOf(settings),
+    })
+    // Built BEFORE planStep so the reminder planner can exclude nodes this step's
+    // index already renders: a reminder that repeats a visible line pays for the
+    // same content twice.
+    const plan = gate.planStep({
+      store, sessionId, spaceId, turn, step: decision?.step ?? 0, query, indexIds: built.ids,
     })
     const previous = injectionState.get(sessionId)
     const messages = []

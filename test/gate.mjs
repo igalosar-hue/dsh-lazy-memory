@@ -462,6 +462,35 @@ await test('a space change mid-step does not reset the per-step budgets', () => 
   gate.forget()
 })
 
+await test('a reminder never repeats a node the index already renders', () => {
+  // Regression: planReminder chose from every visible node, so a node rendered
+  // in this step's index could also be emitted as a reminder - the same line
+  // paid for twice in one injection.
+  const cfg = {
+    tieringEnabled: true, reminderEveryNSteps: 1, reminderMaxPerWindow: 5,
+    reminderCooldownSteps: 0, reminderMaxNodes: 3, reminderMaxTokens: 300,
+    budgetWindowSteps: 20, maxRecallsPerStep: 5, maxBodyTokensPerStep: 1500,
+    maxTraceNodesPerWindow: 20, recallMaxChars: 4000, sourceMaxChars: 8000,
+    fullScanBudget: 500, extensionEnabled: false,
+  }
+  const visible = [
+    node({ id: 'n00001', tier: 'short', title: 'already rendered' }),
+    node({ id: 'n00002', tier: 'short', title: 'not rendered' }),
+  ]
+  const store = { nodesForSession: () => visible }
+  const gate = createGate(() => cfg)
+  // n00001 is in the index, so only n00002 may be reminded.
+  const plan = gate.planStep({
+    store, sessionId: 's1', spaceId: 'ws:proj', turn: 1, step: 1, indexIds: ['n00001'],
+  })
+  const reminded = plan.reminder.map(entry => entry.id)
+  assert.deepEqual(reminded, ['n00002'], 'the visible node is not repeated')
+  // Without indexIds the old behaviour is preserved for direct callers.
+  const legacy = gate.planStep({ store, sessionId: 's2', spaceId: 'ws:proj', turn: 1, step: 1 })
+  assert.ok(legacy.reminder.length > 0, 'direct callers still get reminders')
+  gate.forget()
+})
+
 await test('cumulative lookup tally counts each tool and survives step resets', () => {
   const cfg = {
     tieringEnabled: true,
