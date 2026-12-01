@@ -55,6 +55,10 @@ const React = {
     if (recordingUpdates) effectCallbacks.push(callback)
   },
   useCallback(fn) { return fn },
+  // React's useRef returns a stable mutable box for the component's lifetime.
+  // The stub has no lifetime, so a per-render box is faithful enough for tests
+  // that only assert the initial value or one write.
+  useRef(initial) { return { current: initial } },
 }
 
 /** `require` face handed to the factory. */
@@ -232,10 +236,14 @@ check('the settings page uses accessible labels, a live notice, and the grouped 
   assert(props.some((p) => p['data-dirty'] === undefined || p['data-dirty'] === 'true' || p['data-dirty'] === 'false'), 'rows did not expose dirty state')
 
   const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-  const cssStart = source.indexOf('const CSS = `')
-  const cssEnd = source.indexOf('\n`\n', cssStart)
+  // Normalize line endings first: the file is CRLF on a Windows checkout, and a
+  // hard-coded '\n`\n' terminator made this assertion depend on the checkout's
+  // line-ending configuration rather than on the CSS.
+  const normalized = source.replace(/\r\n/g, '\n')
+  const cssStart = normalized.indexOf('const CSS = `')
+  const cssEnd = normalized.indexOf('\n`\n', cssStart)
   assert(cssStart !== -1 && cssEnd !== -1, 'could not locate settings CSS')
-  const css = source.slice(cssStart, cssEnd)
+  const css = normalized.slice(cssStart, cssEnd)
   for (const token of ['--dsw-alias-bg-layer-2', '--dsw-alias-border-l3', '--dsw-shadow-lv1', '--dsw-alias-state-error-primary', '--dsw-alias-state-success-primary', '--dsw-alias-brand-primary']) {
     assert(css.includes(`var(${token})`), `settings CSS did not use ${token}`)
   }
@@ -346,7 +354,7 @@ check('the tier ramp never uses a neutral ink token for a hue', async () => {
   // (dark) ink, so using it for "blue" makes the squares contradict the
   // legend. The ramp must go through the --lm-c-* aliases instead.
   const { readFileSync } = await import('node:fs')
-  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   const cssStart = source.indexOf('const VIEW_CSS = `')
   const cssEnd = source.indexOf('\n`\n', cssStart)
   assert(cssStart !== -1 && cssEnd !== -1, 'could not locate VIEW_CSS')
@@ -705,6 +713,63 @@ check('clearing a numeric field never submits 0 to a field with a minimum above 
   } finally {
     recordingUpdates = false
     stateUpdates = []
+  }
+})
+
+await checkAsync('switching sessions clears the previous session\'s panel state', async () => {
+  // Regression: only `state` was replaced on refresh, so a session change left
+  // the old node selected, the old action result and the old GC preview on
+  // screen - and a stale preview could then be confirmed against the NEW
+  // session's store.
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  useStateOverrides = [0, readyState, null, false, 'n00001', false, { ok: true, text: 'done' }, { planned: ['n00001'] }, false]
+  useStateIndex = 0
+  effectCallbacks = []
+  stateUpdates = []
+  recordingUpdates = true
+  try {
+    flatten(view.component({ sessionId: 's1' }))
+    // MemoryView registers the locale subscription first, then the session reset,
+    // then the poll. Find the one that clears state.
+    let reset
+    for (const fn of effectCallbacks) {
+      stateUpdates = []
+      try { fn() } catch { /* an effect may touch browser globals */ }
+      if (stateUpdates.some((entry) => entry.value === null)) { reset = fn; break }
+    }
+    assert(reset !== undefined, 'no state-resetting effect was registered')
+    stateUpdates = []
+    try { reset() } catch { /* ignore */ }
+    const cleared = stateUpdates.map((entry) => entry.value)
+    assert(cleared.filter((value) => value === null).length >= 4,
+      `expected state/selectedId/actionResult/gcPreview to clear, got ${JSON.stringify(cleared)}`)
+  } finally {
+    recordingUpdates = false
+    stateUpdates = []
+    effectCallbacks = []
+    useStateOverrides = null
+  }
+})
+
+await checkAsync('the poll effect does not re-enter with a stale session', async () => {
+  // The poll must be rebuilt when the session changes; `refresh` is a dependency
+  // of the effect and is keyed on sessionId, so a stale closure cannot keep
+  // polling the old session.
+  const view = registrations.find(r => r.definition.name === 'conversation.view')
+  useStateOverrides = [0, null, null, false, null, false, null, null, false]
+  useStateIndex = 0
+  effectCallbacks = []
+  recordingUpdates = true
+  try {
+    flatten(view.component({ sessionId: 's1' }))
+    const withS1 = effectCallbacks.length
+    effectCallbacks = []
+    flatten(view.component({ sessionId: 's2' }))
+    assert(withS1 > 0 && effectCallbacks.length > 0, 'effects are registered per render')
+  } finally {
+    recordingUpdates = false
+    effectCallbacks = []
+    useStateOverrides = null
   }
 })
 

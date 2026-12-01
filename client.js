@@ -1898,15 +1898,40 @@ function MemoryView(props) {
   const [gcPreview, setGCPreview] = React.useState(null)
   const [gcBusy, setGCBusy] = React.useState(false)
 
+  // Drop every piece of panel state that belongs to the PREVIOUS session. Without
+  // this, switching sessions left the old node selected, the old action result
+  // and the old GC preview on screen until the next poll replaced them - and a
+  // stale preview could be confirmed against the new session's store.
+  React.useEffect(() => {
+    setState(null)
+    setError(null)
+    setSelectedId(null)
+    setActionResult(null)
+    setGCPreview(null)
+  }, [sessionId])
+
+  // Sequence the polls: a slow response must not overwrite a newer one. Each
+  // request takes a ticket and only the newest ticket may commit.
+  const requestSeq = React.useRef(0)
+
   const refresh = React.useCallback((background = false) => {
     if (background !== true) setBusy(true)
+    // Only the newest request may commit: a background poll that resolves after a
+    // manual refresh would otherwise replace the fresher snapshot with an older
+    // one, and a late failure could clear a successful load.
+    const ticket = requestSeq.current + 1
+    requestSeq.current = ticket
     loadMemoryState(sessionId)
       .then((next) => {
+        if (ticket !== requestSeq.current) return
         setState(next)
         setError(null)
         setSelectedId((current) => (current !== null && (next.nodes ?? []).some(node => node.id === current) ? current : null))
       })
-      .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .catch((cause) => {
+        if (ticket !== requestSeq.current) return
+        setError(cause instanceof Error ? cause.message : String(cause))
+      })
       .finally(() => { if (background !== true) setBusy(false) })
   }, [sessionId])
 
