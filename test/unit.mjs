@@ -631,4 +631,48 @@ await test('a pre-validation trace table is still read on load', async () => {
   await store.close()
 })
 
+await test('a lost id counter is reseeded from the records that loaded', async () => {
+  // Regression: the counters were restored ONLY from their own persisted slot.
+  // If that slot was missing or malformed the counter restarted at 0 while the
+  // tables still held live ids, so the next allocation returned an id that
+  // already existed and the write silently overwrote that record.
+  const block = (id, text) => ({
+    id, sessionId: 's1', turn: 1, fromSeq: 0, toSeq: 1, text,
+    tokens: 1, createdAt: 1, state: 'active', provider: '', model: '', memoryId: '',
+  })
+  const unit = fakeUnit({
+    tables: { blocks: { b00007: block('b00007', 'kept block') }, memories: {}, nodes: {} },
+    // No `counter` at all, and a schema version that needs no migration.
+    global: { schemaVersion: 5 },
+  })
+  const store = await Store.fromUnit(unit, { label: 'test' }, () => {})
+  const next = await store.addBlock({
+    sessionId: 's1', turn: 2, fromSeq: 2, toSeq: 3, text: 'new block', active: true, keepBlocks: 10,
+  })
+  assert.equal(next.id, 'b00008', 'the counter resumes above the highest stored id')
+  assert.equal(unit.tables.blocks.b00007.text, 'kept block', 'the existing record is not overwritten')
+  assert.equal(store.getBlock('b00007').text, 'kept block')
+  await store.close()
+})
+
+await test('allocation never returns an id that is already present', async () => {
+  // A counter can also be behind the data through a concurrent writer or a
+  // restored backup, so allocation re-checks membership rather than trusting it.
+  const node = (id) => ({
+    id, kind: 'episode', scope: 'session', sessionId: 's1', spaceId: 'ws:x', tier: 'short',
+    state: 'active', body: `body ${id}`, title: '', abstract: '', tags: [], links: {},
+    importance: 1, createdAt: 1, lastAccessedAt: 1,
+  })
+  const unit = fakeUnit({
+    tables: { blocks: {}, memories: {}, nodes: { n00003: node('n00003'), n00004: node('n00004') } },
+    global: { schemaVersion: 5, counter: { block: 0, memory: 0, node: 2 } },
+  })
+  const store = await Store.fromUnit(unit, { label: 'test' }, () => {})
+  const allocated = await store.allocateNodeId('n')
+  assert.equal(allocated, 'n00005', 'skips the two ids the counter had not caught up with')
+  assert.equal(store.getNode('n00003').body, 'body n00003')
+  assert.equal(store.getNode('n00004').body, 'body n00004')
+  await store.close()
+})
+
 console.log(`\n${passed} checks passed`)

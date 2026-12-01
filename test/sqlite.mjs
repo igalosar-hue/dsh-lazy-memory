@@ -298,7 +298,41 @@ if (sqlite === undefined) {
     cleanup(dir)
   })
 
-  await test('portability export/import round-trips through the unit shim', async () => {
+  await test('a lost SQLite id counter is reseeded from the rows that loaded', async () => {
+  // Regression: the counter was restored only from its own `meta` row. A
+  // restored backup or a wiped meta row left it at 0 while the table still held
+  // live ids, so the next allocation returned an id that already existed and
+  // the upsert silently overwrote that node.
+  const { store, dir } = await freshStore()
+  try {
+    await store.addNode(seedNode('n00007', 'kept node'))
+    await store.close()
+    // Simulate the lost slot: rewind the persisted counter below the data.
+    const reopened = await SqliteStore.openFile({
+      file: path.join(dir, 'lazy_memory.sqlite'),
+      archiveFile: path.join(dir, 'lazy_memory_archive.sqlite'),
+      label: 'test sqlite',
+    }, warn)
+    reopened.global.counter = { block: 0, memory: 0, node: 0 }
+    await reopened.persistGlobal()
+    await reopened.close()
+
+    const third = await SqliteStore.openFile({
+      file: path.join(dir, 'lazy_memory.sqlite'),
+      archiveFile: path.join(dir, 'lazy_memory_archive.sqlite'),
+      label: 'test sqlite',
+    }, warn)
+    assert.equal(third.global.counter.node, 7, 'the counter is reseeded from the loaded rows')
+    const allocated = await third.allocateNodeId('n')
+    assert.equal(allocated, 'n00008')
+    assert.equal(third.getNode('n00007').body, 'kept node', 'the existing node survives')
+    await third.close()
+  } finally {
+    cleanup(dir)
+  }
+})
+
+await test('portability export/import round-trips through the unit shim', async () => {
     const { exportDocument, normalizeDocument, applyDocument } = await import('../lib/portability.js')
     const { store, dir } = await freshStore()
     await store.addNode(seedNode('n00006', 'portable body'))
