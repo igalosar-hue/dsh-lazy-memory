@@ -1,6 +1,6 @@
 {
   "name": "dsh-lazy-memory",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "private": true,
   "description": "Tiered, chainable lazy memory with a deterministic gate, on-demand recall, importance-driven tracing, local maintenance, standalone compaction, and portable memory spaces.",
   "type": "module",

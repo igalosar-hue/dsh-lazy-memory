@@ -5,6 +5,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import {
   bucketOf, bucketFromLegacy, clampUnit, mechanicalFloor, effectiveImportance, desireToHops,
   normalizeNode, tokenizeTags, deriveMetadata, addLink, linkTargets, formatNodeId, planRelatedLinks,
@@ -1036,6 +1037,15 @@ await test('model-facing text matches the documented open-access design', async 
   assert.doesNotMatch(text, /focus set/, 'no focus-set claim')
   assert.doesNotMatch(text, /spends the override budget/, 'no override-budget claim')
   assert.match(text, /Access is open/, 'the real design is stated')
+  // Regression: the text briefly claimed override was "accepted and ignored",
+  // but recall.execute passes it to visibleNode as the scope bypass and records
+  // a trace failure. The model must not be told the flag is a no-op.
+  assert.doesNotMatch(text, /accepted and ignored/, 'override is not described as a no-op')
+  const overrideDesc = recall.parameters.properties.override.description
+  assert.match(overrideDesc, /Bypass the space check/, 'the scope bypass is stated')
+  assert.match(overrideDesc, /audited/, 'the trace-failure audit is stated')
+  const docs = await readFile(new URL('../docs/TIERED_MEMORY.md', import.meta.url), 'utf8')
+  assert.doesNotMatch(docs, /accepted and ignored/, 'the docs agree with the tool')
 })
 
 await test('memory_link merges into an existing array instead of replacing it', async () => {
