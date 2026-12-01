@@ -1019,6 +1019,25 @@ await test('memory_trace stops at a matching node and settles the real hop count
   assert.deepEqual(misses, [], 'a successful walk charges no miss')
 })
 
+await test('model-facing text matches the documented open-access design', async () => {
+  // README states the intent plainly: "Access is open; volume is budgeted."
+  // The schema used to tell the model that only focus-set nodes were
+  // addressable and that `override` spent a budget - neither is true, and a
+  // model told a budget exists behaves differently from one told access is open.
+  const { createTieredTools } = await import('../lib/tiered-tools.js')
+  const tools = createTieredTools({
+    resolveStore: async () => ({}),
+    config: () => ({ ...DEFAULTS, tieringEnabled: true }),
+    spaceIdOf: () => 'ws:proj',
+    sessionSeenOf: () => ({}),
+  })
+  const recall = tools.find(t => t.name === 'memory_recall')
+  const text = `${recall.description} ${JSON.stringify(recall.parameters)}`
+  assert.doesNotMatch(text, /focus set/, 'no focus-set claim')
+  assert.doesNotMatch(text, /spends the override budget/, 'no override-budget claim')
+  assert.match(text, /Access is open/, 'the real design is stated')
+})
+
 await test('memory_link merges into an existing array instead of replacing it', async () => {
   // Regression: the reciprocal write assigned instead of merging, so when the
   // target's prev/next slot already held an array the write replaced the whole
