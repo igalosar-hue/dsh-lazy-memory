@@ -424,6 +424,53 @@ await test('a source recall is priced from sourceMaxChars, not the body cap', ()
   gate.forget()
 })
 
+await test('a source recall fits the default step budget', () => {
+  // Regression: the source charge was raised to sourceMaxChars/4 (2000) but the
+  // documented default maxBodyTokensPerStep is 1500, so every depth:'source'
+  // recall was denied out of the box while still being advertised as valid.
+  const cfg = {
+    tieringEnabled: true, reminderEveryNSteps: 999, reminderMaxPerWindow: 0,
+    budgetWindowSteps: 4, maxRecallsPerStep: 2, maxBodyTokensPerStep: 1500,
+    maxTraceNodesPerWindow: 8, recallMaxChars: 4000, sourceMaxChars: 8000,
+    fullScanBudget: 500, extensionEnabled: false,
+  }
+  const gate = createGate(() => cfg)
+  const state = gate.stateOf('s2', 'ws:price-default')
+  state.guard.step = 1
+  assert.equal(
+    guardLookup({ state: state.guard, name: 'memory_recall', args: { id: 'n00001', depth: 'source' }, cfg }),
+    undefined,
+    'one source read is admitted under the default budget',
+  )
+  assert.equal(state.guard.bodyTokens, 1500, 'the charge is clamped to the step budget')
+  assert.match(
+    guardLookup({ state: state.guard, name: 'memory_recall', args: { id: 'n00002', depth: 'source' }, cfg }) ?? '',
+    /body-token budget exhausted/,
+    'a second source read still exhausts the budget',
+  )
+  gate.forget()
+})
+
+await test('an abstract recall is priced at the rendered cap', () => {
+  // Regression: abstract was charged bodyCap/16 (250) while renderRecall bounds
+  // it by recallMaxChars (4000 ~ 1000 tokens), a 4x under-charge.
+  const cfg = {
+    tieringEnabled: true, reminderEveryNSteps: 999, reminderMaxPerWindow: 0,
+    budgetWindowSteps: 4, maxRecallsPerStep: 5, maxBodyTokensPerStep: 10000,
+    maxTraceNodesPerWindow: 8, recallMaxChars: 4000, sourceMaxChars: 8000,
+    fullScanBudget: 500, extensionEnabled: false,
+  }
+  const gate = createGate(() => cfg)
+  const state = gate.stateOf('s3', 'ws:abstract-price')
+  state.guard.step = 1
+  assert.equal(
+    guardLookup({ state: state.guard, name: 'memory_recall', args: { id: 'n00001', depth: 'abstract' }, cfg }),
+    undefined,
+  )
+  assert.equal(state.guard.bodyTokens, 1000, 'abstract is priced from the rendered cap')
+  gate.forget()
+})
+
 await test('a space change mid-step does not reset the per-step budgets', () => {
   // Regression: stateOf rebuilt the whole state on a space change, resetting
   // guard.recalls, bodyTokens, seenIds and the trace windows, and rewinding
@@ -447,6 +494,9 @@ await test('a space change mid-step does not reset the per-step budgets', () => 
   )
   const tokensBefore = first.guard.bodyTokens
   assert.ok(tokensBefore > 0)
+  // Charge a trace-window entry and a PTC overlay before the space change.
+  first.windows.traceNodes.push({ step: 7, value: 5 })
+  first.callBudgets.set('call-1', { recalls: 1, bodyTokens: 250 })
 
   // Same session, same step, different space.
   const second = gate.stateOf('s1', 'ws:proj')
@@ -454,6 +504,10 @@ await test('a space change mid-step does not reset the per-step budgets', () => 
   assert.equal(second.guard.bodyTokens, tokensBefore, 'the body-token charge survives')
   assert.ok(second.guard.seenIds.has('n00001'), 'the seen-id set survives')
   assert.equal(second.globalStep, 7, 'globalStep is not rewound')
+  assert.equal(second.windows, first.windows, 'the sliding-window histories survive')
+  assert.equal(second.windows.traceNodes.length, 1, 'the trace-window charge survives')
+  assert.equal(second.callBudgets, first.callBudgets, 'PTC overlays survive')
+  assert.equal(second.callBudgets.get('call-1').bodyTokens, 250, 'the overlay budget survives')
   assert.match(
     guardLookup({ state: second.guard, name: 'memory_recall', args: { id: 'n00002' }, cfg }) ?? '',
     /step recall budget exhausted/,
