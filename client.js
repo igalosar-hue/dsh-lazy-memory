@@ -1812,9 +1812,16 @@ function MaintenanceCard({
                   onClick: () => setOpen(expanded ? null : group.key),
                 }, `${group.label} (${group.ids.length}) ${expanded ? '▾' : '▸'}`),
                 expanded ? h('div', { className: 'lm-maint-list' }, group.ids.map((id, index) => {
-                  const nodeId = group.actions ? String(id).split(' → ')[0] : null
+                  // `dangling` and `brokenChains` entries are `{id, target}`
+                  // objects, not ids: String(entry) rendered "[object Object]".
+                  // Show the relation the report actually describes.
+                  const entry = id !== null && typeof id === 'object' ? id : null
+                  const label = entry === null
+                    ? String(id)
+                    : `${entry.id ?? '?'} → ${entry.target ?? entry.missing ?? '?'}`
+                  const nodeId = group.actions ? String(label).split(' → ')[0] : null
                   return h('div', { key: `${group.key}-${index}`, className: 'lm-maint-item' },
-                    h('span', null, String(id)),
+                    h('span', null, label),
                     group.actions ? h('span', { className: 'lm-actions' },
                       h('button', {
                         type: 'button', className: 'lm-btn', disabled: busy,
