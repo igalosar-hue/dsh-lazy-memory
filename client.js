@@ -26,6 +26,7 @@ const TEXT = {
     groupTiered: 'Tiered memory',
     groupTrace: 'Recall & tracing',
     groupSoft: 'Soft compaction',
+    groupCompact: 'Context compaction',
     groupGate: 'Memory tiers (deterministic gate)',
     distillMode: 'Distillation mode',
     distillModeHint: 'Rules: deterministic, free, offline. Hybrid: use the LLM only when rule output is too thin. Model: always call the LLM.',
@@ -187,6 +188,7 @@ const TEXT = {
     save: 'Save',
     discard: 'Discard changes',
     reset: 'Reset',
+    resetField: 'Reset {field} to default',
     overridden: 'Overridden',
     loading: 'Loading settings…',
     unavailable: 'This entry has no settings form yet. Enable the plugin first.',
@@ -361,6 +363,7 @@ const TEXT = {
     groupTiered: '分层记忆',
     groupTrace: '召回与追溯',
     groupSoft: '软压缩',
+    groupCompact: '上下文压缩',
     groupGate: '记忆分层（确定性闸门）',
     distillMode: '蒸馏方式',
     distillModeHint: '规则：确定性、免费、离线。混合：仅当规则结果过短时才调用模型。模型：始终调用 LLM。',
@@ -522,6 +525,7 @@ const TEXT = {
     save: '保存',
     discard: '放弃修改',
     reset: '重置',
+    resetField: '将 {field} 重置为默认值',
     overridden: '已覆盖',
     loading: '正在读取设置…',
     unavailable: '该入口还没有设置表单，请先启用插件。',
@@ -699,6 +703,9 @@ const FIELDS = [
   { group: 'groupLLM', key: 'distillMode', kind: 'select', options: ['rules', 'hybrid', 'model'] },
   { group: 'groupLLM', key: 'distillRuleMinChars', kind: 'number', min: 0 },
   { group: 'groupLLM', key: 'minTurnChars', kind: 'number' },
+  { group: 'groupLLM', key: 'provider', kind: 'text' },
+  { group: 'groupLLM', key: 'model', kind: 'text' },
+  { group: 'groupLLM', key: 'maxOutputTokens', kind: 'number' },
   { group: 'groupInject', key: 'injectEnabled', kind: 'boolean' },
   { group: 'groupInject', key: 'memoryGuidanceEnabled', kind: 'boolean' },
   { group: 'groupInject', key: 'injectOnChangeOnly', kind: 'boolean' },
@@ -706,13 +713,6 @@ const FIELDS = [
   { group: 'groupInject', key: 'memoryMaxTokens', kind: 'number' },
   { group: 'groupInject', key: 'maxActiveBlocks', kind: 'number' },
   { group: 'groupInject', key: 'keepBlocks', kind: 'number', min: 1, step: 1 },
-  { group: 'groupLLM', key: 'provider', kind: 'text' },
-  { group: 'groupLLM', key: 'model', kind: 'text' },
-  { group: 'groupLLM', key: 'maxOutputTokens', kind: 'number' },
-  { group: 'groupLLM', key: 'compactFallbackToModel', kind: 'boolean' },
-  { group: 'groupLLM', key: 'compactSummaryMinNodes', kind: 'number' },
-  { group: 'groupLLM', key: 'compactSummaryMinChars', kind: 'number' },
-  { group: 'groupLLM', key: 'compactSummaryMaxChars', kind: 'number' },
   { group: 'groupTiered', key: 'batchStrategy', kind: 'select', options: ['step'] },
   { group: 'groupTiered', key: 'batchStepsPerNode', kind: 'number', min: 1, step: 1 },
   { group: 'groupTiered', key: 'injectIndexMaxTokens', kind: 'number' },
@@ -771,27 +771,36 @@ const FIELDS = [
   { group: 'groupGate', key: 'extensionMinNeighbors', kind: 'number', min: 1, step: 1 },
   { group: 'groupGate', key: 'extensionMaxPerStep', kind: 'number', min: 1, step: 1 },
   { group: 'groupGate', key: 'extensionBodyTokens', kind: 'number', min: 100, step: 100 },
+  { group: 'groupCompact', key: 'compactFallbackToModel', kind: 'boolean' },
+  { group: 'groupCompact', key: 'compactSummaryMinNodes', kind: 'number' },
+  { group: 'groupCompact', key: 'compactSummaryMinChars', kind: 'number' },
+  { group: 'groupCompact', key: 'compactSummaryMaxChars', kind: 'number' },
 ]
 
 const CSS = `
 .dm-settings { display: flex; flex-direction: column; gap: 16px; font-size: 13px; color: var(--dsw-alias-label-primary); }
 .dm-intro { margin: 0; line-height: 20px; color: var(--dsw-alias-label-secondary); }
 .dm-summary { margin: 0; line-height: 20px; color: var(--dsw-alias-label-secondary); }
-.dm-group { display: flex; flex-direction: column; gap: 10px; }
-.dm-group > h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
-.dm-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.dm-label { display: flex; flex-direction: column; gap: 2px; max-width: 58%; }
+.dm-group { display: flex; flex-direction: column; gap: 10px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); padding: 12px 14px; box-shadow: var(--dsw-shadow-lv1); }
+.dm-group > h3 { margin: 0 0 2px; padding-bottom: 8px; border-bottom: 0.5px solid var(--dsw-alias-border-l3); font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.dm-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; padding: 4px 0; }
+.dm-row[data-dirty="true"] { border-left: 2px solid var(--dsw-alias-brand-primary); padding-left: 8px; margin-left: -10px; }
+.dm-label { display: flex; flex: 1 1 220px; flex-direction: column; gap: 2px; min-width: 0; }
 .dm-hint { color: var(--dsw-alias-label-tertiary); line-height: 18px; }
 .dm-control { display: flex; align-items: center; gap: 8px; }
-.dm-control input[type="number"], .dm-control input[type="text"] { min-height: 32px; width: 170px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); padding: 0 8px; font: inherit; }
-.dm-control input[type="checkbox"] { width: 16px; height: 16px; }
-.dm-tag { align-self: flex-start; font-size: 11px; padding: 0 6px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 999px; color: var(--dsw-alias-label-tertiary); }
+.dm-control input[type="number"], .dm-control input[type="text"], .dm-control select { min-height: 32px; width: 170px; max-width: 100%; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); padding: 0 8px; font: inherit; }
+.dm-control input[type="checkbox"] { width: 16px; height: 16px; flex: none; }
+.dm-tag { align-self: flex-start; font-size: 11px; padding: 0 6px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-tertiary); }
+.dm-footer { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; background: var(--dsw-alias-bg-layer-2); border-top: 0.5px solid var(--dsw-alias-border-l3); }
 .dm-actions { display: flex; align-items: center; gap: 8px; }
 .dm-actions button { min-height: 30px; padding: 0 12px; border-radius: var(--dsw-radius-md); border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; cursor: pointer; }
+.dm-actions button:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-1); }
 .dm-actions button[data-primary] { border-color: transparent; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); }
 .dm-actions button:disabled { opacity: 0.5; cursor: default; }
 .dm-status { margin: 0; line-height: 20px; color: var(--dsw-alias-label-secondary); }
-.dm-status[data-tone="error"] { color: var(--dsw-alias-label-primary); }
+.dm-status[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
+.dm-status[data-tone="ok"] { color: var(--dsw-alias-state-success-primary); }
+.dm-settings :is(button, input, select):focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
 `
 
 /** Styles for the read-only Memory conversation view. Prefixed `lm-`, theme tokens only. */
@@ -1012,7 +1021,6 @@ function summaryElement(React, t, state) {
  * @returns {any} page element.
  */
 function pageElement(React, t, form) {
-  const [, bump] = React.useState(0)
   const [drafts, setDrafts] = React.useState({})
   const [busy, setBusy] = React.useState(false)
   const [notice, setNotice] = React.useState(null)
@@ -1076,21 +1084,21 @@ function pageElement(React, t, form) {
       setNotice(null)
       setDrafts((existing) => ({ ...existing, [field.key]: next }))
     }
+    const controlId = `dm-${field.key}`
+    const common = { id: controlId, 'aria-label': t(field.key), 'aria-describedby': `${controlId}-hint`, disabled }
     let control
     if (field.kind === 'boolean') {
       control = React.createElement('input', {
         type: 'checkbox',
         checked: current === true,
-        disabled,
-        'aria-label': t(field.key),
+        ...common,
         onChange: (event) => edit(event.target.checked),
       })
     } else if (field.kind === 'number') {
       control = React.createElement('input', {
         type: 'number',
         value: current === undefined || current === null ? '' : String(current),
-        disabled,
-        'aria-label': t(field.key),
+        ...common,
         ...(field.step === undefined ? {} : { step: field.step }),
         ...(field.min === undefined ? {} : { min: field.min }),
         ...(field.max === undefined ? {} : { max: field.max }),
@@ -1106,8 +1114,7 @@ function pageElement(React, t, form) {
     } else if (field.kind === 'select') {
       control = React.createElement('select', {
         value: current === undefined || current === null ? '' : String(current),
-        disabled,
-        'aria-label': t(field.key),
+        ...common,
         onChange: (event) => {
           const raw = event.target.value
           const match = (field.options ?? []).find(option => String(option) === raw)
@@ -1121,15 +1128,14 @@ function pageElement(React, t, form) {
       control = React.createElement('input', {
         type: 'text',
         value: current === undefined || current === null ? '' : String(current),
-        disabled,
-        'aria-label': t(field.key),
+        ...common,
         onChange: (event) => edit(event.target.value),
       })
     }
-    return React.createElement('div', { className: 'dm-row', key: field.key },
+    return React.createElement('div', { className: 'dm-row', key: field.key, 'data-dirty': dirty ? 'true' : undefined },
       React.createElement('div', { className: 'dm-label' },
-        React.createElement('span', null, t(field.key)),
-        React.createElement('span', { className: 'dm-hint' }, t(`${field.key}Hint`)),
+        React.createElement('label', { htmlFor: controlId }, t(field.key)),
+        React.createElement('span', { className: 'dm-hint', id: `${controlId}-hint` }, t(`${field.key}Hint`)),
         dirty ? React.createElement('span', { className: 'dm-tag' }, t('overridden')) : null),
       React.createElement('div', { className: 'dm-control' },
         control,
@@ -1137,6 +1143,7 @@ function pageElement(React, t, form) {
           ? React.createElement('button', {
             type: 'button',
             disabled,
+            'aria-label': t('resetField', { field: t(field.key) }),
             onClick: () => { void reset(field.key) },
           }, t('reset'))
           : null))
@@ -1158,22 +1165,31 @@ function pageElement(React, t, form) {
     : status === 'unavailable'
       ? React.createElement('p', { className: 'dm-status' }, t('unavailable'))
       : React.createElement(React.Fragment, null,
-        groups.map((group) => React.createElement('section', { className: 'dm-group', key: group.name },
-          React.createElement('h3', null, t(group.name)),
-          group.rows)),
-        React.createElement('div', { className: 'dm-actions' },
-          React.createElement('button', {
-            type: 'button',
-            'data-primary': true,
-            disabled: disabled || pending.length === 0,
-            onClick: () => { void save() },
-          }, t('save')),
-          React.createElement('button', {
-            type: 'button',
-            disabled: disabled || draftKeys.length === 0,
-            onClick: () => { setDrafts({}); setNotice(null) },
-          }, t('discard'))),
-        notice === null ? null : React.createElement('p', { className: 'dm-status', 'data-tone': notice.tone }, notice.text))
+        groups.map((group) => {
+          const headingId = `dm-group-${group.name}`
+          return React.createElement('section', { className: 'dm-group', key: group.name, 'aria-labelledby': headingId },
+            React.createElement('h3', { id: headingId }, t(group.name)),
+            group.rows)
+        }),
+        React.createElement('div', { className: 'dm-footer' },
+          notice === null ? null : React.createElement('p', {
+            className: 'dm-status',
+            'data-tone': notice.tone,
+            role: notice.tone === 'error' ? 'alert' : 'status',
+            'aria-live': notice.tone === 'error' ? 'assertive' : 'polite',
+          }, notice.text),
+          React.createElement('div', { className: 'dm-actions' },
+            React.createElement('button', {
+              type: 'button',
+              'data-primary': true,
+              disabled: disabled || pending.length === 0,
+              onClick: () => { void save() },
+            }, t('save')),
+            React.createElement('button', {
+              type: 'button',
+              disabled: disabled || draftKeys.length === 0,
+              onClick: () => { setDrafts({}); setNotice(null) },
+            }, t('discard')))))
 
   return React.createElement('div', { className: 'dm-settings' },
     React.createElement('style', null, CSS),

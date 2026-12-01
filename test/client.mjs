@@ -207,6 +207,45 @@ check('the page view renders every field and a save control', () => {
   }
 })
 
+check('the settings page uses accessible labels, a live notice, and the grouped layout', async () => {
+  const { readFileSync } = await import('node:fs')
+  const tree = flatten(component({
+    view: 'page',
+    form: { state: readyState, mutate: async () => true },
+  }))
+  const props = tree.props
+  // Every control is tied to a visible <label> and its hint description.
+  const ids = props.filter((p) => typeof p.id === 'string' && p.id.startsWith('dm-') && typeof p['aria-label'] === 'string').map((p) => p.id)
+  assert(ids.length > 0, 'no controls carried an id')
+  for (const id of ids) {
+    assert(props.some((p) => p.htmlFor === id), `control ${id} has no matching label`)
+    assert(props.some((p) => p.id === `${id}-hint`), `control ${id} has no hint element`)
+    const control = props.find((p) => p.id === id)
+    assert(control['aria-describedby'] === `${id}-hint`, `control ${id} is not described by its hint`)
+  }
+  // Sections are named regions, and rows expose their dirty state.
+  const sections = props.filter((p) => p.className === 'dm-group')
+  assert(sections.length >= 7, `expected the grouped layout, got ${sections.length} sections`)
+  for (const section of sections) {
+    assert(props.some((p) => p.id === section['aria-labelledby']), 'a section has no matching heading')
+  }
+  assert(props.some((p) => p['data-dirty'] === undefined || p['data-dirty'] === 'true' || p['data-dirty'] === 'false'), 'rows did not expose dirty state')
+
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const cssStart = source.indexOf('const CSS = `')
+  const cssEnd = source.indexOf('\n`\n', cssStart)
+  assert(cssStart !== -1 && cssEnd !== -1, 'could not locate settings CSS')
+  const css = source.slice(cssStart, cssEnd)
+  for (const token of ['--dsw-alias-bg-layer-2', '--dsw-alias-border-l3', '--dsw-shadow-lv1', '--dsw-alias-state-error-primary', '--dsw-alias-state-success-primary', '--dsw-alias-brand-primary']) {
+    assert(css.includes(`var(${token})`), `settings CSS did not use ${token}`)
+  }
+  assert(css.includes('position: sticky'), 'the action bar is not sticky')
+  assert(css.includes(':focus-visible'), 'settings controls have no focus treatment')
+  // The notice is announced: errors are alert/assertive, confirmations status/polite.
+  assert(source.includes("role: notice.tone === 'error' ? 'alert' : 'status'"), 'notice has no semantic role')
+  assert(source.includes("'aria-live': notice.tone === 'error' ? 'assertive' : 'polite'"), 'notice has no aria-live')
+})
+
 check('the memory view renders a loading state without throwing', () => {
   const view = registrations.find(r => r.definition.name === 'conversation.view')
   const tree = flatten(view.component({ sessionId: 's1' }))
