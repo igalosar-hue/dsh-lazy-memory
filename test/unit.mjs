@@ -754,4 +754,36 @@ await test('re-running the migration is idempotent', async () => {
   assert.equal(Object.keys(unit.tables.nodes).length, firstCount, 'a second pass creates nothing new')
 })
 
+await test('a rejected write never reaches the read model', async () => {
+  // Regression: the maps were mutated before the durable write resolved, so a
+  // failing write (disk full, read-only folder) left the record visible to
+  // injection, search and ranking until restart - then it silently vanished.
+  const unit = fakeUnit()
+  const store = new Store(unit, { label: 'json (home)' }, () => {})
+  await store.load()
+  const putRecord = unit.putRecord.bind(unit)
+  unit.putRecord = async (table, key, value) => {
+    if (table === 'nodes') throw new Error('disk is full')
+    return putRecord(table, key, value)
+  }
+  await assert.rejects(
+    () => store.addNode({
+      prefix: 'n', kind: 'episode', scope: 'session', sessionId: 's1',
+      body: 'doomed node', importance: 1, createdAt: 1,
+    }),
+    /disk is full/,
+  )
+  assert.deepEqual(store.listNodes(), [], 'the failed node is not visible to listNodes()')
+  assert.equal(unit.tables.nodes === undefined || Object.keys(unit.tables.nodes).length, 0)
+  unit.putRecord = putRecord
+  // The store stays usable: a later write still lands.
+  const ok = await store.addNode({
+    prefix: 'n', kind: 'episode', scope: 'session', sessionId: 's1',
+    body: 'healthy node', importance: 1, createdAt: 2,
+  })
+  assert.equal(store.listNodes().length, 1)
+  assert.equal(store.getNode(ok.id).body, 'healthy node')
+  await store.close()
+})
+
 console.log(`\n${passed} checks passed`)
