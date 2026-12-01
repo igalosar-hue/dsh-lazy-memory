@@ -1000,6 +1000,115 @@ await test('memory_trace stops at a matching node and settles the real hop count
   assert.deepEqual(misses, [], 'a successful walk charges no miss')
 })
 
+await test('memory_link merges into an existing array instead of replacing it', async () => {
+  // Regression: the reciprocal write assigned instead of merging, so when the
+  // target's prev/next slot already held an array the write replaced the whole
+  // array with one string, silently dropping the existing links. A self-link
+  // also clobbered its own first write.
+  const { createTieredTools } = await import('../lib/tiered-tools.js')
+  const mkNode = (id, links = {}) => normalizeNode({
+    id, kind: 'fact', scope: 'session', sessionId: 's-me', body: `body ${id}`,
+    title: id, abstract: id, tags: [], tier: 'short', links,
+    createdAt: 1, lastAccessedAt: 1, importance: 1,
+  }, id)
+  // n00002 already has TWO prev links recorded as an array.
+  const a = mkNode('n00001')
+  const b = mkNode('n00002', { prev: ['n00007', 'n00008'] })
+  const map = new Map([[a.id, a], [b.id, b]])
+  const store = {
+    getNode: id => map.get(id),
+    listNodes: () => [...map.values()],
+    nodesForSession: () => [...map.values()],
+    touchNode: async id => map.get(id),
+    putNode: async node => { map.set(node.id, node); return node },
+    bumpMiss: async () => {},
+    recordTraceFailure: async () => {},
+  }
+  const tools = createTieredTools({
+    resolveStore: async () => store,
+    config: () => ({ ...DEFAULTS, tieringEnabled: true }),
+    spaceIdOf: () => 'ws:proj',
+    sessionSeenOf: () => ({}),
+  })
+  const link = tools.find(t => t.name === 'memory_link')
+  const exec = { agent: { session: { id: 's-me' } } }
+
+  await link.execute({ from: 'n00001', to: 'n00002', relation: 'next' }, exec)
+  assert.deepEqual(
+    map.get('n00002').links.prev,
+    ['n00007', 'n00008', 'n00001'],
+    'the existing array survives and the new link is appended',
+  )
+  assert.equal(map.get('n00001').links.next, 'n00002')
+
+  // A self-link is refused rather than silently half-applied.
+  await assert.rejects(
+    () => link.execute({ from: 'n00001', to: 'n00001', relation: 'related' }, exec),
+    /cannot link a node to itself/,
+  )
+})
+
+await test('tool input validation rejects the values that silently inverted behaviour', async () => {
+  // Regression: `limit: -5` reached `.slice(0, -5)` and returned everything
+  // except the last five results - the opposite of a cap; `pinned: "true"`
+  // landed on the unpin branch and silently UNPINNED the node; and an over-long
+  // body surfaced as the misleading "cannot store a node without a body".
+  const { createTieredTools } = await import('../lib/tiered-tools.js')
+  const mkNode = (id, overrides = {}) => normalizeNode({
+    id, kind: 'fact', scope: 'session', sessionId: 's-me', body: `body ${id}`,
+    title: id, abstract: id, tags: [], tier: 'short',
+    createdAt: 1, lastAccessedAt: 1, importance: 1, ...overrides,
+  }, id)
+  const nodes = Array.from({ length: 8 }, (_, i) => mkNode(`n0000${i + 1}`, { title: `topic ${i}` }))
+  const map = new Map(nodes.map(n => [n.id, n]))
+  const writes = []
+  const store = {
+    getNode: id => map.get(id),
+    listNodes: () => [...map.values()],
+    nodesForSession: () => [...map.values()],
+    touchNode: async id => map.get(id),
+    putNode: async node => { writes.push(node); map.set(node.id, node); return node },
+    async addNode(input) {
+      const node = normalizeNode({ ...input, id: 'n09999' }, 'n09999')
+      if (node === undefined) throw new Error('cannot store a node without a body')
+      return node
+    },
+    bumpMiss: async () => {},
+    recordTraceFailure: async () => {},
+  }
+  const tools = createTieredTools({
+    resolveStore: async () => store,
+    config: () => ({ ...DEFAULTS, tieringEnabled: true }),
+    spaceIdOf: () => 'ws:proj',
+    sessionSeenOf: () => ({}),
+  })
+  const exec = { agent: { session: { id: 's-me' } } }
+  const search = tools.find(t => t.name === 'memory_search')
+  const pin = tools.find(t => t.name === 'memory_pin')
+  const write = tools.find(t => t.name === 'memory_write')
+
+  // limit: negative, zero, fractional and absurd are all rejected.
+  for (const bad of [-5, 0, 1.5, 1e9, '3']) {
+    await assert.rejects(() => search.execute({ query: 'topic', limit: bad }, exec), /`limit` must be an integer from 1 to 50/)
+  }
+  const ok = await search.execute({ query: 'topic', limit: 2 }, exec)
+  assert.equal(ok.text.split('\n').length, 2, 'a valid limit is honoured')
+
+  // pinned must be a real boolean.
+  for (const bad of ['true', 1, 'yes']) {
+    await assert.rejects(() => pin.execute({ id: 'n00001', pinned: bad }, exec), /`pinned` must be true or false/)
+  }
+  assert.deepEqual(writes, [], 'no wrong-type pin reached the store')
+  await pin.execute({ id: 'n00001', pinned: true }, exec)
+  assert.equal(map.get('n00001').pinned, true)
+
+  // An over-long body states the real limit.
+  await assert.rejects(
+    () => write.execute({ body: 'x'.repeat(12001) }, exec),
+    /the limit is 12000/,
+  )
+})
+
 await test('memory_giveup only charges misses for ids the caller can see, and caps the batch', async () => {
   // Regression: the ids went straight to store.bumpMiss, which resolves them
   // against the GLOBAL node map with no visibility check and no length cap, so
