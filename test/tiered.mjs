@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
-  bucketOf, bucketFromLegacy, clampUnit, mechanicalFloor, effectiveImportance, desireToHops,
+  bucketOf, bucketFromLegacy, clampUnit, buildIncomingIndex, mechanicalFloor, effectiveImportance, desireToHops,
   normalizeNode, tokenizeTags, deriveMetadata, addLink, linkTargets, formatNodeId, planRelatedLinks,
   normalizeUsage, usageKey, usageFor, withUsageBump, USAGE_FALLBACK_KEY, MAX_USAGE_SESSIONS,
 } from '../lib/nodes.js'
@@ -105,6 +105,70 @@ await test('mechanical floor honors the user-facing floor* config keys', () => {
   assert.equal(mechanicalFloor(hot, [], now, { floorRecencyWindowMs: 0, floorInjectThreshold: 4 }), 0)
   // The cap is configurable: 1 suppresses the citation bucket's extra point.
   assert.equal(mechanicalFloor(node, [ref], now, { floorMaxBucket: 1, floorRecencyWindowMs: 0, floorRefThreshold: 1 }), 1)
+})
+
+await test('buildIncomingIndex matches the unindexed floor for every node', () => {
+  // Regression guard for the O(n²) -> O(n) optimization: the indexed path must
+  // produce identical mechanical floors and effective importance for the whole
+  // graph, including self-links, multi-link referrers and curated kinds.
+  const now = 1_700_000_000_000
+  const all = [
+    { id: 'a', kind: 'topic', links: { child: 'n', related: 'n' }, createdAt: 0, lastAccessedAt: 0 },
+    { id: 'b', kind: 'fact', links: { child: ['n', 'm'] }, createdAt: 0, lastAccessedAt: 0 },
+    { id: 'n', kind: 'episode', links: { parent: 'n', child: 'm' }, createdAt: 0, lastAccessedAt: now },
+    { id: 'm', kind: 'episode', links: {}, createdAt: 0, lastAccessedAt: 0 },
+  ]
+  const index = buildIncomingIndex(all)
+  const configs = [
+    {},
+    { floorMaxBucket: 3 },
+    { floorMaxBucket: 3, floorRecencyWindowMs: 0, floorRefThreshold: 1 },
+    { floorMaxBucket: 3, floorRecencyWindowMs: 0, floorRefThreshold: 2 },
+    { floorMaxBucket: 2, floorRecencyWindowMs: 86400000, floorRefThreshold: 1 },
+  ]
+  for (const config of configs) {
+    for (const node of all) {
+      const slow = mechanicalFloor(node, all, now, config)
+      const fast = mechanicalFloor(node, all, now, config, index)
+      assert.equal(fast, slow, `floor[${node.id}] matches with ${JSON.stringify(config)}`)
+      const slowValue = effectiveImportance(node, all, now, config)
+      const fastValue = effectiveImportance(node, all, now, config, index)
+      assert.equal(fastValue, slowValue, `importance[${node.id}] matches`)
+    }
+  }
+  // A self-link never counted as an incoming reference.
+  assert.equal(index.counts.get('n') ?? 0, 2, 'only a and b reference n, not n itself')
+  // A referrer without an id still contributes, matching the unindexed scan.
+  const noIdReferrer = { links: { child: 'n' }, kind: 'topic' }
+  assert.equal(mechanicalFloor(all[2], [...all, noIdReferrer], now, {}), 1)
+  assert.equal(
+    mechanicalFloor(all[2], [...all, noIdReferrer], now, {}, buildIncomingIndex([...all, noIdReferrer])),
+    1,
+    'an id-less referrer is counted identically',
+  )
+})
+
+await test('rankNodes and buildIndex use the index without changing output', () => {
+  const now = 1_700_000_000_000
+  const all = Array.from({ length: 120 }, (_, i) => normalizeNode({
+    id: `n${String(i).padStart(5, '0')}`,
+    kind: i % 5 === 0 ? 'fact' : 'episode', scope: 'session', sessionId: i % 3 === 0 ? 'A' : 'B',
+    state: 'active', tier: 'short', body: `topic ${i} with durable signal`, title: `t${i}`,
+    abstract: `a${i}`, tags: [], importance: i % 4, createdAt: now - i * 1000,
+    lastAccessedAt: now - i * 1000, links: {}, usage: {},
+  }, `n${String(i).padStart(5, '0')}`))
+  for (let i = 1; i < all.length; i++) {
+    addLink(all[i], 'prev', all[i - 1].id)
+    if (i % 3 === 0) addLink(all[i], 'related', all[i - 3].id)
+  }
+  const config = { ...DEFAULTS, tieringEnabled: true }
+  const ranked = rankNodes(all, { now, config })
+  const withPrebuilt = rankNodes(all, { now, config, incoming: buildIncomingIndex(all) })
+  assert.deepEqual(ranked.map(n => n.id), withPrebuilt.map(n => n.id),
+    'a precomputed index yields the same ranking')
+  const built = buildIndex({ sessionId: 'A', nodes: all, maxTokens: 1500, maxNodes: 40, config, now })
+  assert.ok(built.ids.length > 0, 'the index still renders lines')
+  assert.equal(new Set(built.ids).size, built.ids.length, 'no duplicate lines after indexing')
 })
 
 await test('rankNodes precomputes value once per node with preserved ordering', () => {
