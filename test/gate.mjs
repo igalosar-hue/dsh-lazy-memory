@@ -398,6 +398,70 @@ await test('the gate and the tool agree on when a trace is a full scan', () => {
   gate.forget()
 })
 
+await test('a source recall is priced from sourceMaxChars, not the body cap', () => {
+  // Regression: `source` was charged recallMaxChars/4, the same as a body, while
+  // renderRecall bounds a source read by sourceMaxChars (8000 by default against
+  // a 4000-char body cap). The most expensive depth was therefore under-charged
+  // and could overshoot the body-token budget.
+  const cfg = {
+    tieringEnabled: true, reminderEveryNSteps: 999, reminderMaxPerWindow: 0,
+    budgetWindowSteps: 4, maxRecallsPerStep: 5, maxBodyTokensPerStep: 10000,
+    maxTraceNodesPerWindow: 20, recallMaxChars: 4000, sourceMaxChars: 8000,
+    fullScanBudget: 500, extensionEnabled: false,
+  }
+  const gate = createGate(() => cfg)
+  const state = gate.stateOf('s1', 'ws:price')
+  state.guard.step = 1
+  assert.equal(
+    guardLookup({ state: state.guard, name: 'memory_recall', args: { id: 'n00001', depth: 'source' }, cfg }),
+    undefined,
+  )
+  // 8000/4 = 2000 charged, so a 10000-token step fits 5 sources (10000 exactly).
+  // Under the old pricing the charge was 1000 and the budget would admit twice
+  // as many reads as it could actually afford.
+  const charged = state.guard.bodyTokens
+  assert.equal(charged, 2000, 'the source depth is priced from sourceMaxChars')
+  gate.forget()
+})
+
+await test('a space change mid-step does not reset the per-step budgets', () => {
+  // Regression: stateOf rebuilt the whole state on a space change, resetting
+  // guard.recalls, bodyTokens, seenIds and the trace windows, and rewinding
+  // globalStep. spaceIdFor flips from privateSpaceFor(session.id) to the
+  // workspace key as soon as a directory resolves, so ONE step can cross the
+  // boundary and regain its entire budget.
+  const cfg = {
+    tieringEnabled: true, reminderEveryNSteps: 999, reminderMaxPerWindow: 0,
+    budgetWindowSteps: 4, maxRecallsPerStep: 1, maxBodyTokensPerStep: 1500,
+    maxTraceNodesPerWindow: 20, recallMaxChars: 4000, sourceMaxChars: 8000,
+    fullScanBudget: 500, extensionEnabled: false,
+  }
+  const gate = createGate(() => cfg)
+  const first = gate.stateOf('s1', 'private:s1')
+  first.guard.step = 1
+  first.globalStep = 7
+  assert.equal(
+    guardLookup({ state: first.guard, name: 'memory_recall', args: { id: 'n00001' }, cfg }),
+    undefined,
+    'the one allowed recall is spent',
+  )
+  const tokensBefore = first.guard.bodyTokens
+  assert.ok(tokensBefore > 0)
+
+  // Same session, same step, different space.
+  const second = gate.stateOf('s1', 'ws:proj')
+  assert.equal(second.guard, first.guard, 'the guard survives the space change')
+  assert.equal(second.guard.bodyTokens, tokensBefore, 'the body-token charge survives')
+  assert.ok(second.guard.seenIds.has('n00001'), 'the seen-id set survives')
+  assert.equal(second.globalStep, 7, 'globalStep is not rewound')
+  assert.match(
+    guardLookup({ state: second.guard, name: 'memory_recall', args: { id: 'n00002' }, cfg }) ?? '',
+    /step recall budget exhausted/,
+    'the budget is still exhausted after the space change',
+  )
+  gate.forget()
+})
+
 await test('cumulative lookup tally counts each tool and survives step resets', () => {
   const cfg = {
     tieringEnabled: true,
