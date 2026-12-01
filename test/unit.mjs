@@ -743,15 +743,103 @@ await test('re-running the migration is idempotent', async () => {
   const first = await Store.fromUnit(unit, { label: 'test' }, () => {})
   const firstCount = first.listNodes().length
   assert.equal(firstCount, 2, 'one episode and one fact')
+  const fact = first.listNodes().find(node => node.kind === 'fact')
+  assert.equal(fact.links.parent, 'n00001', 'the fact is linked to its episode')
   await first.close()
-  // Force a second migration pass by rewinding the logical version.
-  unit.tables.nodes = Object.fromEntries(
-    Object.entries(unit.tables.nodes).map(([key, node]) => [key, node]),
-  )
+  // Force a REAL second migration pass: the first load stamps schemaVersion 5
+  // in the shared unit, so merely cloning the nodes table skips migration and
+  // makes this test pass trivially. Rewind the logical version too.
+  await unit.setGlobal({ ...unit.globalValue(), schemaVersion: 1 })
   const second = await Store.fromUnit(unit, { label: 'test' }, () => {})
+  assert.equal(second.listNodes().length, firstCount, 'a second pass creates nothing new')
+  const factAgain = second.listNodes().find(node => node.kind === 'fact')
+  assert.equal(factAgain.links.parent, 'n00001', 'the fact keeps its parent link')
   await second.close()
-  assert.equal(unit.tables.nodes !== undefined, true)
-  assert.equal(Object.keys(unit.tables.nodes).length, firstCount, 'a second pass creates nothing new')
+})
+
+await test('a v1 migration interrupted during the facts loop resumes', async () => {
+  // Regression: the completeness test checked only blocks→episodes. A crash
+  // after all episodes but during the facts loop looked complete, so the
+  // remaining memories were never materialized and the version was stamped 5.
+  const block = {
+    id: 'b00001', sessionId: 's1', turn: 1, fromSeq: 0, toSeq: 4, text: 'the turn',
+    tokens: 1, createdAt: 1, state: 'active', provider: '', model: '', memoryId: 'm00001',
+  }
+  const episode = {
+    id: 'n00001', kind: 'episode', scope: 'session', sessionId: 's1', spaceId: 'ws:x',
+    turn: 1, fromSeq: 0, toSeq: 4, tier: 'short', state: 'active',
+    body: 'the turn', title: 't', abstract: '', tags: [], links: {},
+    importance: 1, createdAt: 1, lastAccessedAt: 1,
+    source: { sessionId: 's1', fromSeq: 0, toSeq: 4 },
+  }
+  const unit = fakeUnit({
+    tables: {
+      blocks: { b00001: block },
+      memories: {
+        m00001: { id: 'm00001', text: 'durable fact', state: 'active', createdAt: 1, sourceBlock: 'b00001', importance: 2 },
+      },
+      nodes: { n00001: episode },
+    },
+    global: { schemaVersion: 1, counter: { block: 1, memory: 1, node: 1 } },
+  })
+  const store = await Store.fromUnit(unit, { label: 'test' }, () => {})
+  const facts = store.listNodes().filter(node => node.kind === 'fact')
+  assert.equal(facts.length, 1, 'the unfinished fact is materialized on resume')
+  assert.equal(facts[0].body, 'durable fact')
+  assert.equal(facts[0].links.parent, 'n00001', 'the fact is linked to the already-existing episode')
+  await store.close()
+})
+
+await test('a resumed v1 migration does not duplicate empty-sessionId episodes', async () => {
+  // Regression: an empty sessionId produced source:null, which never matched
+  // the coverage key, so every resume created another episode for the same block.
+  const block = (id, fromSeq) => ({
+    id, sessionId: '', turn: fromSeq, fromSeq, toSeq: fromSeq + 4, text: `orphan ${id}`,
+    tokens: 1, createdAt: fromSeq, state: 'active', provider: '', model: '', memoryId: '',
+  })
+  const unit = fakeUnit({
+    tables: {
+      blocks: { b00001: block('b00001', 0), b00002: block('b00002', 5) },
+      memories: {},
+      nodes: {},
+    },
+    global: { schemaVersion: 1, counter: { block: 2, memory: 0, node: 0 } },
+  })
+  const first = await Store.fromUnit(unit, { label: 'test' }, () => {})
+  assert.equal(first.listNodes().filter(node => node.kind === 'episode').length, 2)
+  await first.close()
+  await unit.setGlobal({ ...unit.globalValue(), schemaVersion: 1 })
+  const second = await Store.fromUnit(unit, { label: 'test' }, () => {})
+  assert.equal(
+    second.listNodes().filter(node => node.kind === 'episode').length, 2,
+    'a second pass reuses both orphan episodes',
+  )
+  await second.close()
+})
+
+await test('distinct memories with identical text both migrate', async () => {
+  // The old body-only dedup collapsed two separate facts that happened to
+  // share text; the source block is part of a fact's identity.
+  const block = (id, fromSeq, memoryId) => ({
+    id, sessionId: 's1', turn: fromSeq, fromSeq, toSeq: fromSeq + 4, text: `turn ${fromSeq}`,
+    tokens: 1, createdAt: fromSeq, state: 'active', provider: '', model: '', memoryId,
+  })
+  const unit = fakeUnit({
+    tables: {
+      blocks: { b00001: block('b00001', 0, 'm00001'), b00002: block('b00002', 5, 'm00002') },
+      memories: {
+        m00001: { id: 'm00001', text: 'same text', state: 'active', createdAt: 0, sourceBlock: 'b00001', importance: 2 },
+        m00002: { id: 'm00002', text: 'same text', state: 'active', createdAt: 5, sourceBlock: 'b00002', importance: 2 },
+      },
+      nodes: {},
+    },
+    global: { schemaVersion: 1, counter: { block: 2, memory: 2, node: 0 } },
+  })
+  const store = await Store.fromUnit(unit, { label: 'test' }, () => {})
+  const facts = store.listNodes().filter(node => node.kind === 'fact')
+  assert.equal(facts.length, 2, 'both memories are materialized')
+  assert.equal(new Set(facts.map(node => node.links.parent)).size, 2, 'each links to its own episode')
+  await store.close()
 })
 
 await test('a rejected write never reaches the read model', async () => {
