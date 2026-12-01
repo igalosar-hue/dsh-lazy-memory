@@ -50,6 +50,28 @@ test('availability prefers sessionQuery and falls back to live + persisted', asy
   assert.equal(await unavailable.knownSessionIds(), undefined)
 })
 
+test('an empty enumeration reports unknown rather than no sessions', async () => {
+  // Regression: listSessions() resolving to [] produced an empty Set, which GC
+  // read as "every owner is gone" - bypassing the unseen-age protection and
+  // planning deletion of live sessions' archived memory.
+  const emptyQuery = createSessionAvailability(ctxWith({
+    sessionQuery: { listSessions: async () => [] },
+  }))
+  assert.equal(await emptyQuery.knownSessionIds(), undefined, 'an empty query result is unknown')
+
+  const emptyFallback = createSessionAvailability(ctxWith({
+    sessions: { list: () => [] },
+    sessionPersistence: { list: async () => [] },
+  }))
+  assert.equal(await emptyFallback.knownSessionIds(), undefined, 'an empty fallback result is unknown')
+
+  // A real result is still reported as a set.
+  const real = createSessionAvailability(ctxWith({
+    sessionQuery: { listSessions: async () => [{ id: 'a' }] },
+  }))
+  assert.deepEqual([...await real.knownSessionIds()], ['a'])
+})
+
 test('availability resolves titles in one batch, isolates failures, and caches', async () => {
   let callIds = null
   let calls = 0

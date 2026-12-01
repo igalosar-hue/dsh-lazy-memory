@@ -243,4 +243,37 @@ await test('planExpiry prices activation against the full population, not a filt
     'the incoming reference raises the floor above gcMaxImportance')
 })
 
+await test('an empty session enumeration is treated as unknown, not as absence', () => {
+  // Regression: `enumerate()` returned `new Set()` whenever listSessions()
+  // resolved to []. An empty-but-known set is not "unknown": every owner became
+  // positively gone, the gcUnseenMs protection was skipped, and the first run
+  // planned deletion of an archived node belonging to a LIVE session.
+  const s = store([node('n1', { sessionId: 's-live' })])
+  // s-live was seen just now, so only the bypass could make it eligible.
+  const empty = planExpiry({
+    nodes: s.listNodes(), store: s, sessionSeen: seen, knownSessions: new Set(), now: NOW, config: cfg,
+  })
+  assert.equal(empty.planned.length, 0, 'an empty enumeration proves nothing')
+
+  const unknown = planExpiry({
+    nodes: s.listNodes(), store: s, sessionSeen: seen, knownSessions: undefined, now: NOW, config: cfg,
+  })
+  assert.equal(unknown.planned.length, 0, 'an unknown enumeration proves nothing')
+
+  // Positive evidence: the owner is absent from a non-empty enumeration.
+  const absent = planExpiry({
+    nodes: s.listNodes(), store: s, sessionSeen: seen, knownSessions: new Set(['someone-else']), now: NOW, config: cfg,
+  })
+  assert.equal(absent.planned.length, 1, 'a non-empty enumeration that lacks the owner is real evidence')
+})
+
+await test('a live session present in the enumeration is never planned', () => {
+  const s = store([node('n1', { sessionId: 's-live' })])
+  const plan = planExpiry({
+    nodes: s.listNodes(), store: s, sessionSeen: seen,
+    knownSessions: new Set(['s-live', 'other']), now: NOW, config: cfg,
+  })
+  assert.equal(plan.planned.length, 0)
+})
+
 console.log(`${passed} GC checks passed`)
