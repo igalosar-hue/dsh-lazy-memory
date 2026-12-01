@@ -1000,6 +1000,51 @@ await test('memory_trace stops at a matching node and settles the real hop count
   assert.deepEqual(misses, [], 'a successful walk charges no miss')
 })
 
+await test('memory_giveup only charges misses for ids the caller can see, and caps the batch', async () => {
+  // Regression: the ids went straight to store.bumpMiss, which resolves them
+  // against the GLOBAL node map with no visibility check and no length cap, so
+  // any caller could silently decrement the standing of nodes in other
+  // sessions and spaces just by naming their ids.
+  const { createTieredTools } = await import('../lib/tiered-tools.js')
+  const mkNode = (id, sessionId) => normalizeNode({
+    id, kind: 'fact', scope: 'session', sessionId, body: `body ${id}`,
+    title: id, abstract: id, tags: [], tier: 'short',
+    createdAt: 1, lastAccessedAt: 1, importance: 1,
+  }, id)
+  const own = Array.from({ length: 40 }, (_, i) => mkNode(`n${String(i + 1).padStart(5, '0')}`, 's-me'))
+  const foreign = mkNode('n09999', 's-other')
+  const map = new Map([...own, foreign].map(n => [n.id, n]))
+  const misses = []
+  const store = {
+    getNode: id => map.get(id),
+    listNodes: () => [...map.values()],
+    nodesForSession: sessionId => [...map.values()]
+      .filter(n => n.scope === 'permanent' || (n.sessionId ?? '') === sessionId),
+    touchNode: async id => map.get(id),
+    bumpMiss: async ids => { misses.push(...ids) },
+    recordTraceFailure: async () => {},
+  }
+  const tools = createTieredTools({
+    resolveStore: async () => store,
+    config: () => ({ ...DEFAULTS, tieringEnabled: true }),
+    spaceIdOf: () => 'ws:proj',
+    sessionSeenOf: () => ({}),
+  })
+  const giveup = tools.find(t => t.name === 'memory_giveup')
+  const exec = { agent: { session: { id: 's-me' } } }
+
+  // A foreign id is dropped even when it is the only id supplied.
+  const foreignOnly = await giveup.execute({ ids: ['n09999'] }, exec)
+  assert.deepEqual(misses, [], 'a foreign id charges no miss')
+  assert.match(foreignOnly.text, /out of scope/)
+
+  // 40 own ids plus one foreign: capped at 32, foreign excluded.
+  const many = await giveup.execute({ ids: [...own.map(n => n.id), 'n09999'] }, exec)
+  assert.equal(misses.length, 32, 'the batch is capped at 32')
+  assert.equal(misses.includes('n09999'), false, 'the foreign id is still excluded')
+  assert.match(many.text, /out of scope or over the 32-id limit/)
+})
+
 await test('a full scan requires a query and never charges misses for examined nodes', async () => {
   // Regression: a full scan without `query` could never match, so it always fell
   // through to the exhausted path and called bumpMiss on every node it merely
