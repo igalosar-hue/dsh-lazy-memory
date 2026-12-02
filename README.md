@@ -1,6 +1,6 @@
 # dsh-lazy-memory
 
-**Version 0.8.0** — tiered, chainable lazy memory for DSH.
+**Version 0.8.3** — tiered, chainable lazy memory for DSH.
 
 `dsh-lazy-memory` distills each finished turn into a memory node, links consecutive
 nodes into a temporal chain, and hands the model a **bounded index** of that graph
@@ -8,9 +8,9 @@ instead of pasting stored text into every step. The model loads what it needs wi
 `memory_recall`, and a deterministic gate — **no model call** — decides what may be
 loaded, in what order, and how much.
 
-> This README describes what ships in 0.8.0. Older revisions described a flat design
+> This README describes what ships in 0.8.3. Older revisions described a flat design
 > that rendered the last N distilled blocks into the model context. **That path is
-> gone.** In 0.8.0 the only thing the plugin injects is the index, plus an occasional
+> gone.** In 0.8.x the only thing the plugin injects is the index, plus an occasional
 > reminder line. A node body enters the context only when a tool call asks for it.
 
 ---
@@ -104,9 +104,11 @@ Budget and ordering:
 Nodes are ranked by effective importance, then pinned-first, then permanent scope, then
 recency. `state: 'parked'` nodes are skipped, and so are `archived` nodes.
 Effective importance is computed **once per node before sorting**, not inside the
-comparator: it scans the whole graph for incoming links, so recomputing it per
-comparison made ranking quadratic (~200 ms at 400 nodes). Precomputing brings a
-400-node index build to ~27 ms with byte-identical ordering.
+comparator, and incoming links are counted from a per-pass index rather than by
+rescanning the whole graph for every node. That scan-on-every-node made ranking
+quadratic (~39 ms at 637 nodes, ~212 ms at 1600). The incoming-reference index
+makes it linear: `buildIndex` is ~1.2 ms at 637 nodes with byte-identical
+ordering.
 
 **Per-session view over shared memory.** The index is built per session even when
 several sessions share one store/space. The current session's own nodes (plus

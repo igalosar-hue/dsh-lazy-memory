@@ -1,8 +1,8 @@
 # Tiered / chainable memory — design
 
-> Status: **implemented (v0.8.0).** Index-only injection, on-demand recall,
+> Status: **implemented (v0.8.3).** Index-only injection, on-demand recall,
 > temporal chaining, four storage tiers, ACT-R-style activation, periodic
-> reminders, a focus-set allowlist with per-step lookup budgets, local
+> reminders, open access with per-step volume budgets, local
 > maintenance, soft compaction and portable `spaceId` visibility all ship. The
 > gate is on by default (`tieringEnabled: true`), and tiered injection is the
 > only path.
