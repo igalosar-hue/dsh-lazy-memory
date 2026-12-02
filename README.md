@@ -1,6 +1,6 @@
 # dsh-lazy-memory
 
-**Version 0.8.3** — tiered, chainable lazy memory for DSH.
+**Version 0.8.3** — tiered, chainable lazy memory for DeepSeek Harness (DSH).
 
 `dsh-lazy-memory` distills each finished turn into a memory node, links consecutive
 nodes into a temporal chain, and hands the model a **bounded index** of that graph
