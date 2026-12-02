@@ -8,6 +8,8 @@ instead of pasting stored text into every step. The model loads what it needs wi
 `memory_recall`, and a deterministic gate — **no model call** — decides what may be
 loaded, in what order, and how much.
 
+![How lazy memory flows: turns are distilled into a linked node graph, a bounded index is injected each step, and the model loads bodies on demand through recall and trace](docs/memory-flow.svg)
+
 > This README describes what ships in 0.8.3. Older revisions described a flat design
 > that rendered the last N distilled blocks into the model context. **That path is
 > gone.** In 0.8.x the only thing the plugin injects is the index, plus an occasional
