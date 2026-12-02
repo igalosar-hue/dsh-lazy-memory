@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="520" viewBox="0 0 920 520" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#9ca3af"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="920" height="520" rx="12" fill="#fbfcfe" stroke="#d8dee9"/>
+  <text x="28" y="40" font-size="21" font-weight="700" fill="#1f2937">Tier lifecycle — hot memory cools down, it is never silently deleted</text>
+  <text x="28" y="64" font-size="12" fill="#6b7280">Each step the deterministic gate may move nodes down a tier. Pinning stops all of it.</text>
+
+  <!-- Tier boxes -->
+  <rect x="40" y="100" width="250" height="120" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="2"/>
+  <text x="165" y="130" text-anchor="middle" font-size="16" font-weight="700" fill="#065f46">short</text>
+  <text x="165" y="152" text-anchor="middle" font-size="11" fill="#4b5563">hot · shown in the index</text>
+  <text x="165" y="174" text-anchor="middle" font-size="11" fill="#4b5563">subject to per-step budget</text>
+  <text x="165" y="196" text-anchor="middle" font-size="11" fill="#4b5563">shortMaxNodes 8 · shortMaxTokens 4000</text>
+
+  <rect x="335" y="100" width="250" height="120" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="460" y="130" text-anchor="middle" font-size="16" font-weight="700" fill="#1e40af">long</text>
+  <text x="460" y="152" text-anchor="middle" font-size="11" fill="#4b5563">cool · still in the index</text>
+  <text x="460" y="174" text-anchor="middle" font-size="11" fill="#4b5563">and recallable</text>
+  <text x="460" y="196" text-anchor="middle" font-size="11" fill="#4b5563">demotion ignores importance</text>
+
+  <rect x="630" y="100" width="250" height="120" rx="10" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
+  <text x="755" y="130" text-anchor="middle" font-size="16" font-weight="700" fill="#374151">archived</text>
+  <text x="755" y="152" text-anchor="middle" font-size="11" fill="#4b5563">cold · body moved aside</text>
+  <text x="755" y="174" text-anchor="middle" font-size="11" fill="#4b5563">marker stays in the row</text>
+  <text x="755" y="196" text-anchor="middle" font-size="11" fill="#4b5563">recall with activate:true</text>
+
+  <line x1="290" y1="160" x2="333" y2="160" stroke="#9ca3af" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="585" y1="160" x2="628" y2="160" stroke="#9ca3af" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="311" y="148" text-anchor="middle" font-size="10" fill="#4b5563">planShortDemotion</text>
+  <text x="606" y="148" text-anchor="middle" font-size="10" fill="#4b5563">planArchiving</text>
+
+  <!-- Activation triggers -->
+  <rect x="40" y="244" width="545" height="96" rx="8" fill="#ffffff" stroke="#059669" stroke-width="1.2"/>
+  <text x="56" y="268" font-size="12" font-weight="700" fill="#065f46">short → long</text>
+  <text x="56" y="290" font-size="11" fill="#4b5563">• activation-ranked, bounded by shortMaxNodes / shortMaxTokens</text>
+  <text x="56" y="310" font-size="11" fill="#4b5563">• never below shortMinNodes (1)  ·  only pinned nodes are exempt</text>
+  <text x="56" y="330" font-size="11" fill="#4b5563">• importance does NOT protect here</text>
+
+  <rect x="605" y="244" width="275" height="96" rx="8" fill="#ffffff" stroke="#6b7280" stroke-width="1.2"/>
+  <text x="621" y="268" font-size="12" font-weight="700" fill="#374151">long → archived</text>
+  <text x="621" y="290" font-size="11" fill="#4b5563">archiveAfterMs 30 days</text>
+  <text x="621" y="310" font-size="11" fill="#4b5563">activation ≤ 0.2 · miss ≥ 3</text>
+  <text x="621" y="330" font-size="11" fill="#4b5563">importance ≤ 0 · not pinned</text>
+
+  <!-- Reactivation & pin -->
+  <rect x="40" y="364" width="420" height="60" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.2"/>
+  <text x="56" y="388" font-size="12" font-weight="700" fill="#065f46">memory_recall(activate: true)</text>
+  <text x="56" y="408" font-size="11" fill="#4b5563">restores body from the archive file and returns the node to short</text>
+  <path d="M 755 220 C 755 350, 420 350, 420 390" fill="none" stroke="#9ca3af" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+
+  <rect x="480" y="364" width="400" height="60" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+  <text x="496" y="388" font-size="12" font-weight="700" fill="#92400e">pinned = immune</text>
+  <text x="496" y="408" font-size="11" fill="#4b5563">pinned nodes win ranking and skip demotion and archiving entirely</text>
+
+  <rect x="40" y="446" width="840" height="46" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.2"/>
+  <text x="56" y="474" font-size="11" fill="#4b5563">Archiving is staging, not deletion. If the archive file is lost the node stays archived and restore fails clearly — no placeholder body is promoted.</text>
+</svg>

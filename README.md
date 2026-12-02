@@ -208,6 +208,8 @@ The index and the reminder are two independent streams with different `form` val
 When `tieringEnabled` is true (default) the gate runs on every step. It is pure
 arithmetic over persisted signals — **no model call, no sampling**.
 
+![The deterministic gate — open access with volume budgets, activation arithmetic, and enforcement in ctx.tools.guard()](docs/diagram-gate.svg)
+
 **Activation.** A node's score is:
 
 ```text
@@ -273,6 +275,15 @@ rather than promoting a placeholder body into the live index.
 **Turning it off.** `tieringEnabled: false` disables the gate, demotion, archiving,
 reminders and the recall budgets. It does **not** bring back block-body injection —
 the index is still the only thing injected. What you get is unbudgeted recall.
+
+Chain traces are bounded by desire, stop at the first matching node, and return
+the best unvisited branches on a dead end:
+
+![Chain trace — a relevance-directed walk that follows links, stops at the first match, and is bounded by desire-based hop ceilings](docs/diagram-trace.svg)
+
+Nodes cool from `short` to `long` to `archived` under the deterministic gate:
+
+![Tier lifecycle — short, long and archived tiers with their demotion and reactivation rules](docs/diagram-tiers.svg)
 
 ### 5. Maintenance and portability
 
@@ -648,6 +659,8 @@ Caveats:
 
 `memoryScope` decides **where the store lives**, not **who sees what**. Visibility is
 decided by the session's *space*, and the space is its working folder:
+
+![Memory spaces — space resolution order, folder-based sharing between sessions, and permanent global memory](docs/diagram-spaces.svg)
 
 | Resolution order | Space id | Meaning |
 | --- | --- | --- |

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="560" viewBox="0 0 920 560" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#9ca3af"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="920" height="560" rx="12" fill="#fbfcfe" stroke="#d8dee9"/>
+  <text x="28" y="40" font-size="21" font-weight="700" fill="#1f2937">Chain trace — finding memory by following links</text>
+  <text x="28" y="64" font-size="12" fill="#6b7280">A relevance-directed walk with a hard brake. desire sets the hop ceiling; the walk stops at the first matching node.</text>
+
+  <!-- Start -->
+  <rect x="28" y="88" width="220" height="58" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="138" y="111" text-anchor="middle" font-size="12" font-weight="600" fill="#1f2937">memory_trace(query, desire)</text>
+  <text x="138" y="130" text-anchor="middle" font-size="11" fill="#4b5563">start from best search hit or startId</text>
+
+  <rect x="300" y="88" width="180" height="58" rx="8" fill="#ffffff" stroke="#6b7280" stroke-width="1.5"/>
+  <text x="390" y="111" text-anchor="middle" font-size="12" font-weight="600" fill="#1f2937">At each node</text>
+  <text x="390" y="130" text-anchor="middle" font-size="11" fill="#4b5563">sufficiency → frontier rank</text>
+
+  <rect x="532" y="88" width="180" height="58" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+  <text x="622" y="111" text-anchor="middle" font-size="12" font-weight="600" fill="#1f2937">Found</text>
+  <text x="622" y="130" text-anchor="middle" font-size="11" fill="#4b5563">query overlap ≥ threshold</text>
+
+  <rect x="764" y="88" width="128" height="58" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+  <text x="828" y="111" text-anchor="middle" font-size="12" font-weight="600" fill="#1f2937">Stop</text>
+  <text x="828" y="130" text-anchor="middle" font-size="11" fill="#4b5563">give-up rule</text>
+
+  <line x1="248" y1="117" x2="298" y2="117" stroke="#9ca3af" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="480" y1="109" x2="530" y2="100" stroke="#059669" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="480" y1="126" x2="530" y2="137" stroke="#d97706" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Graph walk -->
+  <text x="28" y="194" font-size="13" font-weight="700" fill="#2563eb">The walk</text>
+  <rect x="40" y="212" width="150" height="48" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="115" y="233" text-anchor="middle" font-size="12" fill="#1f2937">n0007 · hop 0</text>
+  <text x="115" y="250" text-anchor="middle" font-size="10" fill="#6b7280">no match</text>
+  <rect x="270" y="212" width="150" height="48" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="345" y="233" text-anchor="middle" font-size="12" fill="#1f2937">n0019 · hop 1</text>
+  <text x="345" y="250" text-anchor="middle" font-size="10" fill="#6b7280">no match</text>
+  <rect x="500" y="212" width="150" height="48" rx="7" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+  <text x="575" y="233" text-anchor="middle" font-size="12" font-weight="600" fill="#1f2937">n0042 · hop 2</text>
+  <text x="575" y="250" text-anchor="middle" font-size="10" fill="#059669">MATCH → return</text>
+  <line x1="190" y1="236" x2="268" y2="236" stroke="#9ca3af" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="420" y1="236" x2="498" y2="236" stroke="#9ca3af" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="230" y="228" text-anchor="middle" font-size="10" fill="#6b7280">best overlap</text>
+  <text x="460" y="228" text-anchor="middle" font-size="10" fill="#6b7280">best overlap</text>
+
+  <!-- Branch not taken -->
+  <rect x="270" y="292" width="150" height="42" rx="7" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="345" y="310" text-anchor="middle" font-size="11" fill="#4b5563">n0055 (skipped)</text>
+  <text x="345" y="326" text-anchor="middle" font-size="10" fill="#6b7280">returned as hint</text>
+  <line x1="345" y1="260" x2="345" y2="290" stroke="#9ca3af" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+
+  <!-- Desire table -->
+  <text x="28" y="378" font-size="13" font-weight="700" fill="#7c3aed">Hop ceiling from desire</text>
+  <g font-size="12" fill="#1f2937">
+    <rect x="28" y="392" width="180" height="34" rx="6" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <text x="118" y="414" text-anchor="middle">desire 0 → 1 hop</text>
+    <rect x="220" y="392" width="180" height="34" rx="6" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <text x="310" y="414" text-anchor="middle">desire 1 → 2 hops</text>
+    <rect x="412" y="392" width="180" height="34" rx="6" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <text x="502" y="414" text-anchor="middle">desire 2 → 4 hops</text>
+    <rect x="604" y="392" width="180" height="34" rx="6" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <text x="694" y="414" text-anchor="middle">desire 3 → 8 hops</text>
+  </g>
+
+  <rect x="28" y="452" width="864" height="76" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.2"/>
+  <text x="44" y="476" font-size="12" font-weight="700" fill="#92400e">Give-up brakes (before the ceiling binds)</text>
+  <text x="44" y="496" font-size="11" fill="#4b5563">• predictedValue ≤ trivialFloor after trivialGiveupHops 5  →  “target looks trivial after a long trace”</text>
+  <text x="44" y="514" font-size="11" fill="#4b5563">• low node value late in the walk  →  stop; on a dead end, return the best unvisited branches for resumption</text>
+</svg>
